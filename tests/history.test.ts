@@ -54,6 +54,25 @@ describe("branch diagram history", () => {
     expect(readDiagrams([answer("long", `\`\`\`\`mermaid\nA --> B\n\`\`\`\n\`\`\`\``)])[0]?.source).toBe("A --> B\n```\n");
   });
 
+  test("extracts closed diagrams from task list items without checkbox offset drift", () => {
+    const markdown = "- [ ] Overview\n  ```mermaid\n  flowchart TD\n  A --> B\n  ```\n- [x] Next\n  ```mermaid\n  flowchart LR\n  B --> C\n  ```";
+    expect(readDiagrams([answer("tasks", markdown)])).toEqual([
+      { id: "tasks:0", source: "flowchart TD\nA --> B\n", title: "Diagram 1", ordinal: 1 },
+      { id: "tasks:1", source: "flowchart LR\nB --> C\n", title: "Diagram 2", ordinal: 2 },
+    ]);
+  });
+
+  test("preserves nested diagram CRLF and authored body whitespace", () => {
+    for (const markdown of [
+      "> ```mermaid\r\n> flowchart TD\r\n>   A --> B  \r\n> ```\r\n",
+      "- [ ] Overview\r\n  ```mermaid\r\n  flowchart TD\r\n    A --> B  \r\n  ```\r\n",
+      "> - [ ] Overview\r\n>   ```mermaid\r\n>   flowchart TD\r\n>     A --> B  \r\n>   ```\r\n",
+    ]) {
+      expect(readDiagrams([answer("nested", markdown)]).map(d => d.source))
+        .toEqual(["flowchart TD\r\n  A --> B  \r\n"]);
+    }
+  });
+
   test("joins consecutive visible text chunks without losing a real fence", () => {
     const entry = answer("chunks", "```mermaid\nflowchart TD\n");
     if (entry.type !== "message" || entry.message.role !== "assistant") throw new Error("fixture");

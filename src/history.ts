@@ -31,6 +31,31 @@ function advanceOriginal(source: string, start: number, normalizedLength: number
   return end;
 }
 
+// Дочерние raw-токены согласованы между собой, в отличие от преобразованного text
+// Снимаем префиксы контейнера по строкам, сохраняя исходные диапазоны и переводы строк
+function nestedSource(tokens: readonly Token[], original: string): string {
+  let normalized = "";
+  for (const token of tokens) normalized += token.raw;
+  const lines = normalized.split("\n");
+  let lineIndex = 0;
+  let offset = 0;
+  let source = "";
+  while (lineIndex < lines.length && offset <= original.length) {
+    const newline = original.indexOf("\n", offset);
+    const end = newline === -1 ? original.length : newline;
+    let contentEnd = end;
+    if (original[contentEnd - 1] === "\r") contentEnd--;
+    const line = lines[lineIndex]!;
+    if (line.length <= contentEnd - offset && original.endsWith(line, contentEnd)) {
+      source += original.slice(contentEnd - line.length, contentEnd);
+      lineIndex++;
+      if (lineIndex < lines.length) source += original.slice(contentEnd, end + 1);
+    }
+    offset = end + 1;
+  }
+  return source;
+}
+
 export function readDiagrams(entries: readonly SessionEntry[]): Diagram[] {
   const diagrams: Diagram[] = [];
   const seen = new Set<string>();
@@ -58,9 +83,14 @@ export function readDiagrams(entries: readonly SessionEntry[]): Diagram[] {
             diagrams.push({ id: entry.id + ":" + blockIndex++, source, title: title || "Diagram " + ordinal, ordinal });
           }
         } else if (token.type === "blockquote") {
-          scan(token.tokens, token.text);
+          scan(token.tokens, nestedSource(token.tokens, raw));
         } else if (token.type === "list") {
-          for (const item of token.items) scan(item.tokens, item.text);
+          let itemOffset = 0;
+          for (const item of token.items) {
+            const itemEnd = advanceOriginal(raw, itemOffset, item.raw.length);
+            scan(item.tokens, nestedSource(item.tokens, raw.slice(itemOffset, itemEnd)));
+            itemOffset = itemEnd;
+          }
         }
       }
     }
