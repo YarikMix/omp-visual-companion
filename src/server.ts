@@ -40,7 +40,7 @@ function bootstrap(nonce: string): string {
   const config = await response.json();
   if (config.entry) {
     const module = document.createElement('script');
-    module.type = 'module'; module.src = config.entry;
+    module.type = 'module'; module.src = config.entry; module.nonce = '${nonce}';
     document.body.textContent = ''; document.body.append(module);
   } else document.body.textContent = 'Waiting for the local viewer';
 } catch { document.body.textContent = 'Unable to connect — request a new local link'; } })()

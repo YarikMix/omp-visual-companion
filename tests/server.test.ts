@@ -118,8 +118,10 @@ test("bootstrap removes fragments before exchange or loading trusted content, in
   expect(response.headers.get("cache-control")).toBe("no-store");
   expect(response.headers.get("referrer-policy")).toBe("no-referrer");
   const script = /<script nonce="[^"]+">([\s\S]*?)<\/script>/.exec(html)![1]!;
+  const nonce = /<script nonce="([^"]+)">/.exec(html)![1]!;
   for (const mode of ["blocked", "denied", "success", "refresh"]) {
     const actions: string[] = [];
+    const modules: { src: string; type: string; nonce?: string }[] = [];
     const location = { hash: mode === "refresh" ? "" : link.hash, pathname: link.pathname, search: "" };
     const history = { replaceState() { actions.push("strip"); if (mode === "blocked") throw Error("blocked"); location.hash = ""; } };
     const fetcher = async (path: string) => {
@@ -127,13 +129,18 @@ test("bootstrap removes fragments before exchange or loading trusted content, in
       return { ok: mode !== "denied", json: async () => ({ entry: "app/main.js" }) };
     };
     const document = {
-      body: { textContent: "", append(module: { src: string; type: string }) { actions.push(module.src); expect(module.type).toBe("module"); } },
+      body: { textContent: "", append(module: { src: string; type: string; nonce?: string }) {
+        actions.push(module.src); modules.push(module);
+      } },
       createElement() { actions.push("content"); return {}; },
     };
     await new Function("location", "history", "fetch", "document", `return ${script.trim()}`)(location, history, fetcher, document);
     if (mode === "blocked") expect(actions).toEqual(["strip"]);
     else if (mode === "denied") expect(actions).toEqual(["strip", "exchange"]);
-    else expect(actions).toEqual(["strip", mode === "refresh" ? "config" : "exchange", "content", "app/main.js"]);
+    else {
+      expect(actions).toEqual(["strip", mode === "refresh" ? "config" : "exchange", "content", "app/main.js"]);
+      expect(modules).toEqual([{ src: "app/main.js", type: "module", nonce }]);
+    }
   }
 });
 

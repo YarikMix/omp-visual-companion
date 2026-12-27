@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <title>Interactive counter</title>
+  <style>
+    .selected { background: rgb(210, 240, 220); }
+    #count { animation: pulse 1s ease-in-out infinite; }
+    @keyframes pulse { from { opacity: .8; } to { opacity: 1; } }
+  </style>
+</head>
+<body>
+  <button id="increment" type="button">Increment</button>
+  <output id="count">0</output>
+  <label for="name">Name</label><input id="name" value="initial">
+  <output id="echo"></output>
+  <button id="option" type="button" onclick="ui.toggle('option', 'selected'); ui.choice('option')">Option</button>
+  <script>
+    let count = 0;
+    ui.on('increment', 'click', () => ui.text('count', String(++count)));
+    ui.on('name', 'input', () => ui.text('echo', ui.value('name')));
+    ui.on('name', 'change', () => ui.text('echo', 'changed:' + ui.value('name')));
+    ui.on('name', 'keydown', event => { if (event.key === 'Enter') ui.choice('enter'); });
+  </script>
+</body>
+</html>
