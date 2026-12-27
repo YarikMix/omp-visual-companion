@@ -70,8 +70,8 @@ function frameBridge(screenId, archived) {
 /** @typedef {{markup:string,selectedChoices:string[],values:Record<string,string>}} Snapshot */
 
 /** @returns {Promise<{snapshot():Snapshot,dispose():void}>} */
-export function mountScreen(container, screen, emit) {
-  return mount(container, screen, emit);
+export function mountScreen(container, screen, emit, selectedChoices = []) {
+  return mount(container, screen, emit, undefined, selectedChoices);
 }
 
 // Отмена доступна до завершения асинхронной инициализации экрана
@@ -84,7 +84,7 @@ export function mountSnapshot(container, snapshot) {
   return mount(container, { id: 'archive', title: 'Archived preview', html: snapshot.markup, assets: {} }, undefined, snapshot);
 }
 
-async function mount(container, screen, emit, saved) {
+async function mount(container, screen, emit, saved, selectedChoices = []) {
   disposeScreen(container);
   const wrapper = document.createElement('section');
   const iframe = document.createElement('iframe');
@@ -108,7 +108,7 @@ async function mount(container, screen, emit, saved) {
   let lastTurn = 0;
   let runningTurn = 0;
   const queue = [];
-  const selected = new Set(saved?.selectedChoices ?? []);
+  const selected = new Set();
   const handle = {
     snapshot() {
       try {
@@ -212,6 +212,12 @@ async function mount(container, screen, emit, saved) {
   }
   try {
     if (!SCREEN_ID.test(screen.id)) throw new Error('Invalid screen ID');
+    const initial = saved?.selectedChoices ?? selectedChoices;
+    if (!Array.isArray(initial) || initial.length > 128 || initial.some(value => typeof value !== 'string' || value.length > 1024)) throw new Error('Invalid initial selection');
+    for (const value of initial) {
+      if (selected.has(value)) throw new Error('Duplicate initial choice');
+      selected.add(value);
+    }
     prepared = await prepareMarkup(screen, abort.signal, Boolean(saved));
     if (disposed) return handle;
     if (saved) for (const [id, text] of Object.entries(saved.values)) if (typeof text === 'string' && text.length <= 4096 && prepared.nodes.has(id)) value(id, text);

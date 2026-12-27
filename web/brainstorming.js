@@ -58,7 +58,6 @@ function adapt(screen, css, selectedChoices) {
     const records=${scriptData(records)},targets=JSON.parse(${scriptData(JSON.stringify(targets))}),keys=JSON.parse(${scriptData(JSON.stringify(keys))});
     const initial=${scriptData(selectedChoices)};
     const selected=new Set(records.filter(item=>initial.includes(item.value)).map(item=>item.id));
-    for(const value of initial)ui.choice(value);
     function toggle(item){
       if(!item.multi)for(const other of records)if(other!==item&&other.group===item.group&&selected.has(other.id)){selected.delete(other.id);ui.toggle(other.id,'selected');ui.choice(other.value);}
       if(selected.has(item.id))selected.delete(item.id);else selected.add(item.id);
@@ -101,6 +100,7 @@ async function start() {
   function capture() {
     if (!handle || !activeId) return;
     const item = history.get(activeId);
+    if (!item) return;
     let snapshot;
     try { snapshot = handle.snapshot(); }
     catch (error) {
@@ -112,6 +112,9 @@ async function start() {
     const bytes = new TextEncoder().encode(JSON.stringify(snapshot)).byteLength;
     totalBytes -= item.bytes;
     item.snapshot = snapshot; item.bytes = bytes; totalBytes += bytes;
+    limitHistory();
+  }
+  function limitHistory() {
     while (history.size > 20 || totalBytes > 32 * 1024 * 1024) {
       const id = [...history.keys()].find(id => id !== activeId);
       if (!id) break;
@@ -144,18 +147,20 @@ async function start() {
     if (screen && screen.id === activeId) { await mounting; return; }
     const own = ++generation;
     ++browsing;
-    capture(); disposeScreen(live); handle = undefined;
-    disposeScreen(archive);
+    try { capture(); }
+    finally { disposeScreen(live); handle = undefined; disposeScreen(archive); }
     live.replaceChildren(); archive.replaceChildren(); archive.hidden = true; live.hidden = false;
     activeId = screen?.id ?? null;
     if (!screen) {
       history.clear(); totalBytes = 0; selector.replaceChildren(); status.textContent = 'Waiting for a screen'; return;
     }
     history.set(screen.id, { title: screen.title, snapshot: null, bytes: 0 });
+    limitHistory();
     options(); selector.value = screen.id; status.textContent = 'Active screen';
     let prepared;
     try { prepared = adapt(screen, theme, frame.selectedChoices); }
     catch (error) {
+      history.delete(screen.id); options();
       const alert = document.createElement('p'); alert.setAttribute('role', 'alert'); alert.textContent = `Preview stopped: ${error.message}`; live.append(alert);
       throw error;
     }
@@ -173,7 +178,7 @@ async function start() {
         queued = false;
         if (own === generation) subscription.sendSelection(pendingSelection);
       });
-    });
+    }, frame.selectedChoices);
     const result = await mounting;
     if (own !== generation) { result.dispose(); return; }
     initialized = true;

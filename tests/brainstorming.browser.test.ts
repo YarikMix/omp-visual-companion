@@ -3,6 +3,10 @@ import { expect as browserExpect, type Page } from "@playwright/test";
 import { withPreview, previewExternalRequests, previewSession } from "./browser";
 import type { BrowserBundle, Selection } from "../src/wire";
 
+declare global {
+  interface Window { nextRejectedRender: Promise<void> }
+}
+
 async function bundle(): Promise<BrowserBundle> {
   const assets: BrowserBundle["assets"] = {};
   for (const id of ["brainstorming.html", "brainstorming.css", "brainstorming.js", "channel.js", "sandbox.js", "markup.js", "runtime.worker.js"]) {
@@ -216,15 +220,66 @@ test('refresh restores a large multiselect without exhausting the VM operation q
   const events: Selection[] = [];
   await withPreview(async page => {
     page.setDefaultTimeout(3000);
-    const choices = Array.from({ length: 65 }, (_, index) => `<button id="many-${index}" data-choice="many-${index}" onclick="toggleSelect(this)">${index}</button>`).join('');
-    publish(page, 'many', `<div data-multiselect>${choices}</div><button id="all">All</button><script>ui.on('all','click',()=>{for(let i=0;i<65;i++)ui.choice('many-'+i)});</script>`);
+    const choices = Array.from({ length: 128 }, (_, index) => `<button id="many-${index}" data-choice="many-${index}" onclick="toggleSelect(this)">${index}</button>`).join('');
+    publish(page, 'many', `<div data-multiselect>${choices}</div><output id="boot"></output><button id="all">All</button><script>ui.text('boot','initialized');ui.on('all','click',()=>{for(let i=0;i<128;i++)ui.choice('many-'+i)});</script>`);
     await ready(page);
     await frame(page).locator('#all').click();
-    await browserExpect.poll(() => events.at(-1)?.selectedChoices.length).toBe(65);
+    await browserExpect.poll(() => events.at(-1)?.selectedChoices.length).toBe(128);
     await page.reload(); await ready(page);
     await browserExpect(page.locator('[role=alert]')).toHaveCount(0);
-    await frame(page).locator('#many-64').click({ timeout: 1500 });
-    await browserExpect.poll(() => events.at(-1)?.selectedChoices.length).toBe(64);
-    expect(events.at(-1)?.selectedChoices.includes('many-64')).toBe(false);
+    await browserExpect(frame(page).locator('#boot')).toHaveText('initialized');
+    await frame(page).locator('#many-127').click({ timeout: 1500 });
+    await browserExpect.poll(() => events.at(-1)?.selectedChoices.length).toBe(127);
+    expect(events.at(-1)?.selectedChoices.includes('many-127')).toBe(false);
   }, { channel: 'brainstorming', bundle: await bundle(), onSelection: event => events.push(event) });
+}, 20000);
+
+for (const action of ['clear', 'replacement']) {
+  test(`first snapshot failure still permits ${action} and recovery`, async () => {
+    await withPreview(async page => {
+      page.setDefaultTimeout(3000);
+      const png = new Uint8Array(1024 * 1024);
+      png.set(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jS1sAAAAASUVORK5CYII=', 'base64'));
+      const images = '<img src="asset:pixel">'.repeat(11);
+      const outputs = Array.from({ length: 128 }, (_, index) => `<output id="initial-${index}"></output>`).join('');
+      previewSession(page).publish({ channel: 'brainstorming', screen: {
+        id: 'first-failure', title: 'First snapshot failure', assets: { pixel: png },
+        html: `${images}${outputs}<script>for(let i=0;i<128;i++)ui.text('initial-'+i,'&'.repeat(4096));</script>`,
+      } });
+      await ready(page);
+      await browserExpect(page.locator('#status')).toHaveText(/Archive unavailable/);
+      await browserExpect(page.locator('[role=alert]')).toHaveText(/Normalized markup size limit/);
+      if (action === 'clear') {
+        previewSession(page).clear('brainstorming');
+        await browserExpect(page.locator('iframe')).toHaveCount(0);
+      }
+      publish(page, 'after-first-failure');
+      await ready(page);
+      await frame(page).locator('#increment').click();
+      await browserExpect(frame(page).locator('#count')).toHaveText('1');
+      expect(previewExternalRequests(page)).toEqual([]);
+    }, { channel: 'brainstorming', bundle: await bundle() });
+  }, 20000);
+}
+
+test('consecutive rejected screens cannot accumulate unbounded empty history records', async () => {
+  await withPreview(async page => {
+    page.setDefaultTimeout(3000);
+    await browserExpect(page.locator('#live')).toHaveCount(1);
+    for (let index = 0; index < 21; index++) {
+      await page.evaluate(() => {
+        const rendered = Promise.withResolvers<void>();
+        window.nextRejectedRender = rendered.promise;
+        const observer = new MutationObserver(() => { observer.disconnect(); rendered.resolve(); });
+        observer.observe(document.querySelector('#live')!, { childList: true });
+      });
+      publish(page, `rejected-${index}`, '<button id="same">First</button><button id="same">Second</button>');
+      await page.evaluate(() => window.nextRejectedRender);
+      await browserExpect(page.locator('[role=alert]')).toHaveText(/Duplicate element ID/);
+    }
+    expect(await page.locator('#screens option').count()).toBeLessThanOrEqual(20);
+    publish(page, 'after-rejections'); await ready(page);
+    await frame(page).locator('#increment').click();
+    await browserExpect(frame(page).locator('#count')).toHaveText('1');
+  }, { channel: 'brainstorming', bundle: await bundle() });
 }, 20000);
