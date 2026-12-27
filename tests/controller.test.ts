@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import type { ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import type { SessionEntry } from "@oh-my-pi/pi-coding-agent/session/session-entries";
 import { createController } from "../src/controller";
@@ -27,7 +27,7 @@ export function answer(id: string, text = diagram, stopReason = "stop"): Session
 const cleanups: (() => Promise<unknown>)[] = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0)) await cleanup(); });
 
-export function host(options: { remote?: boolean; local?: boolean; ui?: boolean; confirm?: () => Promise<boolean>; now?: () => number } = {}) {
+export function host(options: { remote?: boolean; local?: boolean; ui?: boolean; cliFails?: boolean; confirm?: () => Promise<boolean>; now?: () => number } = {}) {
   let id = "session-a";
   let branch: SessionEntry[] = [];
   let mode: SessionMode = { mode: options.remote ? "manual" : "auto", muted: false };
@@ -35,12 +35,19 @@ export function host(options: { remote?: boolean; local?: boolean; ui?: boolean;
   let creates = 0;
   let pause: Promise<void> | undefined;
   const creating = Promise.withResolvers<void>();
+  const failing = Promise.withResolvers<void>();
+  let failurePause: Promise<void> | undefined;
   const tabs: { browserPageId: string; worktreeId: string; url: string }[] = [];
   const widgets = new Map<string, string[]>();
   const notices: string[] = [];
   const calls: string[][] = [];
   const run: Run = async (_file, args) => {
     calls.push(args);
+    if (options.cliFails) {
+      failing.resolve();
+      await failurePause;
+      return { exitCode: 1, stdout: "", stderr: "Unavailable" };
+    }
     let result: unknown;
     if (args[0] === "terminal") result = { terminals: [{ handle: "terminal-one", tabId: "tab-one", worktreeId: "workspace-one" }] };
     else if (args[2] === "list") result = { tabs };
@@ -75,8 +82,17 @@ export function host(options: { remote?: boolean; local?: boolean; ui?: boolean;
     setBranch(value: SessionEntry[]) { branch = value; },
     setSession(value: string) { id = value; },
     pauseCreate(value: Promise<void>) { pause = value; },
+    failing: failing.promise,
+    failCLI(pause?: Promise<void>) { options.cliFails = true; failurePause = pause; },
     onCleanup(cleanup: () => Promise<unknown>) { cleanups.push(cleanup); },
     add(entry: SessionEntry) { branch.push(entry); },
+    launch(channel: string): string {
+      const link = [...widgets.values()].flat().find(line => line.startsWith("http://127.0.0.1:") && line.includes(`/c/${channel}/`));
+      if (link) return link;
+      const create = calls.findLast(args => args[2] === "create" && args[args.indexOf("--url") + 1]?.includes(`/c/${channel}/`));
+      if (!create) throw new Error("Private preview launch missing");
+      return create[create.indexOf("--url") + 1]!;
+    },
     link(channel: string) {
       const text = [...widgets.values()].flat().find(line => line.startsWith("http://127.0.0.1:") && line.includes(`/c/${channel}/`));
       if (!text) throw new Error("Private preview link missing");
@@ -84,6 +100,197 @@ export function host(options: { remote?: boolean; local?: boolean; ui?: boolean;
     },
   };
 }
+
+async function client(auth: AuthenticatedPreview) {
+  const ws = new WebSocket(new URL("ws", auth.base).href.replace("http:", "ws:"), { headers: { Cookie: auth.cookie, Origin: auth.base.origin } });
+  cleanups.push(async () => { ws.close(); });
+  type Message = Omit<ViewFrame, "type"> & { type: string };
+  const frames: Message[] = [];
+  const waiting: ((frame: Message) => void)[] = [];
+  ws.addEventListener("message", event => {
+    const frame = JSON.parse(String(event.data));
+    const resolve = waiting.shift();
+    if (resolve) resolve(frame); else frames.push(frame);
+  });
+  const next = () => {
+    if (frames.length) return Promise.resolve(frames.shift()!);
+    const pending = Promise.withResolvers<Message>(); waiting.push(pending.resolve); return pending.promise;
+  };
+  const ready = async (frame: { epoch: string; sequence: number }) => {
+    ws.send(JSON.stringify({ type: "ready", epoch: frame.epoch, sequence: frame.sequence }));
+    return await next();
+  };
+  return { next, ready };
+}
+
+function fallbackClock() {
+  const callbacks: (() => void)[] = [];
+  const original = globalThis.setTimeout;
+  const handles: Timer[] = [];
+  const timer = spyOn(globalThis, "setTimeout").mockImplementation(((fn: () => void, ms: number, ...args: unknown[]) => {
+    if (ms === 5000) {
+      callbacks.push(fn);
+      const handle = original(() => {}, 60_000);
+      handles.push(handle);
+      return handle;
+    }
+    return original(fn, ms, ...args);
+  }) as typeof setTimeout);
+  cleanups.push(async () => { timer.mockRestore(); for (const handle of handles) clearTimeout(handle); });
+  return { fire() { for (const callback of callbacks.splice(0)) callback(); } };
+}
+
+test("lateReadyClearsOnlyCurrentWidget without false deferred prompts", async () => {
+  const clock = fallbackClock();
+  const h = host(); await h.controller.lifecycle(h.ctx, "start");
+  h.add(answer("m1")); await h.controller.reconcile(h.ctx);
+  expect(h.widgets.has("visual-companion-diagrams")).toBe(false);
+  expect(h.notices.some(text => text.includes("/diagram"))).toBe(false);
+  const auth = await authenticate(h.launch("diagrams")); const c = await client(auth);
+  const first = await c.next();
+  expect((await c.ready(first)).type).toBe("ready");
+  expect(h.widgets.has("visual-companion-diagrams")).toBe(false);
+  clock.fire(); expect(h.widgets.has("visual-companion-diagrams")).toBe(false);
+  h.add(answer("m2")); await h.controller.reconcile(h.ctx);
+  const second = await c.next();
+  clock.fire(); expect(h.widgets.has("visual-companion-diagrams")).toBe(true);
+  expect((await c.ready(first)).type).toBe("error");
+  expect(h.widgets.has("visual-companion-diagrams")).toBe(true);
+  expect((await c.ready(second)).type).toBe("ready");
+  expect(h.widgets.has("visual-companion-diagrams")).toBe(false);
+  expect(h.notices.some(text => text.includes("/diagram"))).toBe(false);
+});
+
+test("loading timeout offers a fresh unused link and late ready clears it independently", async () => {
+  const clock = fallbackClock(); let now = 0;
+  const h = host({ now: () => now }); await h.controller.lifecycle(h.ctx, "start");
+  const shown = await h.controller.show(h.ctx, { title: "Loading", html: "Loading" });
+  expect(shown.status).toBe("pending");
+  expect(JSON.stringify(shown)).not.toMatch(/127\.0\.0\.1|http:|#/);
+  const auth = await authenticate(h.launch("brainstorming"));
+  now = 60_001; clock.fire();
+  expect(h.widgets.has("visual-companion-brainstorming")).toBe(true);
+  await authenticate(h.link("brainstorming"));
+  const c = await client(auth); const frame = await c.next(); await c.ready(frame);
+  expect(h.widgets.has("visual-companion-brainstorming")).toBe(false);
+});
+
+test("ready clears only its channel and close cancels the remaining fallback", async () => {
+  const clock = fallbackClock(); const h = host(); await h.controller.lifecycle(h.ctx, "start");
+  h.add(answer("m1")); await h.controller.reconcile(h.ctx);
+  const diagrams = await client(await authenticate(h.launch("diagrams"))); const frame = await diagrams.next();
+  await h.controller.show(h.ctx, { title: "Other channel", html: "Other channel" });
+  clock.fire();
+  expect(h.widgets.has("visual-companion-diagrams")).toBe(true);
+  expect(h.widgets.has("visual-companion-brainstorming")).toBe(true);
+  await diagrams.ready(frame);
+  expect(h.widgets.has("visual-companion-diagrams")).toBe(false);
+  expect(h.widgets.has("visual-companion-brainstorming")).toBe(true);
+  await h.controller.close(h.ctx); clock.fire();
+  expect(h.widgets.size).toBe(0);
+});
+
+for (const beforeTimeout of [true, false]) {
+  test(`closing brainstorming preserves diagrams readiness ${beforeTimeout ? "before" : "after"} fallback`, async () => {
+    const clock = fallbackClock(); const h = host(); await h.controller.lifecycle(h.ctx, "start");
+    h.add(answer("m1")); await h.controller.reconcile(h.ctx);
+    const diagrams = await client(await authenticate(h.launch("diagrams"))); const frame = await diagrams.next();
+    await h.controller.show(h.ctx, { title: "Close only this", html: "Close only this" });
+    if (!beforeTimeout) clock.fire();
+    await h.controller.close(h.ctx);
+    if (beforeTimeout) clock.fire();
+    expect(h.widgets.has("visual-companion-diagrams")).toBe(true);
+    expect(h.widgets.has("visual-companion-brainstorming")).toBe(false);
+    await diagrams.ready(frame);
+    expect(h.widgets.has("visual-companion-diagrams")).toBe(false);
+  });
+}
+
+test("closing brainstorming during diagrams CLI creation preserves fallback and late ready", async () => {
+  const clock = fallbackClock(); const h = host(); await h.controller.lifecycle(h.ctx, "start");
+  const gate = Promise.withResolvers<void>(); h.pauseCreate(gate.promise);
+  h.add(answer("m1")); const pending = h.controller.reconcile(h.ctx); await h.creating;
+  const diagrams = await client(await authenticate(h.launch("diagrams"))); const frame = await diagrams.next();
+  await h.controller.close(h.ctx);
+  gate.resolve(); await pending;
+  expect(h.widgets.has("visual-companion-diagrams")).toBe(false);
+  clock.fire();
+  expect(h.widgets.has("visual-companion-diagrams")).toBe(true);
+  expect(h.widgets.has("visual-companion-brainstorming")).toBe(false);
+  await diagrams.ready(frame);
+  expect(h.widgets.has("visual-companion-diagrams")).toBe(false);
+  expect(h.notices.some(text => text.includes("unavailable"))).toBe(false);
+});
+
+test("closing brainstorming still cancels its in-flight HTML presentation", async () => {
+  const clock = fallbackClock(); const h = host(); await h.controller.lifecycle(h.ctx, "start");
+  const gate = Promise.withResolvers<void>(); h.pauseCreate(gate.promise);
+  const pending = h.controller.show(h.ctx, { title: "Old", html: "Old" }); await h.creating;
+  const brain = await authenticate(h.launch("brainstorming"));
+  await h.controller.close(h.ctx);
+  expect(activeScreen(await snapshot(brain))).toBeNull();
+  gate.resolve(); await expect(pending).rejects.toThrow("Visual operation cancelled");
+  clock.fire(); expect(h.widgets.size).toBe(0);
+  await h.controller.show(h.ctx, { title: "New", html: "New" });
+  expect(h.confirms).toBe(2);
+});
+
+for (const early of [false, true]) {
+  test(`ready ${early ? "before" : "after"} CLI failure clears an updated Orca fallback`, async () => {
+    const h = host(); await h.controller.lifecycle(h.ctx, "start");
+    h.add(answer("m1")); await h.controller.reconcile(h.ctx);
+    const diagrams = await client(await authenticate(h.launch("diagrams")));
+    await diagrams.ready(await diagrams.next());
+    const gate = Promise.withResolvers<void>(); h.failCLI(gate.promise);
+    h.add(answer("m2")); const updating = h.controller.reconcile(h.ctx);
+    const frame = await diagrams.next(); await h.failing;
+    if (early) await diagrams.ready(frame);
+    gate.resolve(); await updating;
+    if (!early) {
+      expect(h.widgets.has("visual-companion-diagrams")).toBe(true);
+      await diagrams.ready(frame);
+    }
+    expect(h.widgets.has("visual-companion-diagrams")).toBe(false);
+    expect(h.notices.some(text => text.includes("/diagram"))).toBe(false);
+  });
+}
+
+test("CLI refusal keeps a real fallback without pretending the panel was deferred", async () => {
+  const h = host({ cliFails: true }); await h.controller.lifecycle(h.ctx, "start");
+  h.add(answer("m1")); await h.controller.reconcile(h.ctx);
+  const auth = await authenticate(h.link("diagrams"));
+  expect(diagramItems(await snapshot(auth)).map(item => item.id)).toEqual(["m1:0"]);
+  expect(h.notices.some(text => text.includes("/diagram"))).toBe(false);
+});
+
+test("local and SSH preserve working visible links and tunnel instructions", async () => {
+  for (const options of [{ local: true }, { remote: true }]) {
+    const h = host(options); await h.controller.lifecycle(h.ctx, "start");
+    await h.controller.show(h.ctx, { title: "Fallback", html: "Fallback" });
+    const auth = await authenticate(h.link("brainstorming"));
+    expect(activeScreen(await snapshot(auth))?.title).toBe("Fallback");
+    expect([...h.widgets.values()].flat().some(line => line.includes("through SSH"))).toBe(Boolean("remote" in options));
+  }
+});
+
+for (const reason of ["branch", "clear", "switch", "shutdown"] as const) {
+  test(`loading fallback is cancelled by ${reason}`, async () => {
+    const clock = fallbackClock(); const h = host(); await h.controller.lifecycle(h.ctx, "start");
+    h.add(answer("m1")); await h.controller.reconcile(h.ctx);
+    await h.controller.lifecycle(h.ctx, reason); clock.fire();
+    expect(h.widgets.size).toBe(0);
+  });
+}
+
+test("ready before CLI completion never flashes a link or deferred prompt", async () => {
+  const clock = fallbackClock(); const h = host(); await h.controller.lifecycle(h.ctx, "start");
+  const gate = Promise.withResolvers<void>(); h.pauseCreate(gate.promise);
+  h.add(answer("m1")); const pending = h.controller.reconcile(h.ctx); await h.creating;
+  expect(h.widgets.size).toBe(0);
+  const c = await client(await authenticate(h.launch("diagrams"))); await c.ready(await c.next());
+  gate.resolve(); await pending; clock.fire();
+  expect(h.widgets.size).toBe(0); expect(h.notices.some(text => text.includes("/diagram"))).toBe(false);
+});
 
 export async function authenticate(link: string): Promise<AuthenticatedPreview> {
   const url = new URL(link);
@@ -116,7 +323,7 @@ test("first successful main diagram opens once and duplicate delivery does not p
   const h = host(); await h.controller.lifecycle(h.ctx, "start");
   h.add(answer("m1")); await Promise.all([h.controller.reconcile(h.ctx), h.controller.reconcile(h.ctx)]);
   expect(h.openCount).toBe(1);
-  const auth = await authenticate(h.link("diagrams"));
+  const auth = await authenticate(h.launch("diagrams"));
   const first = await snapshot(auth);
   expect(diagramItems(first).map(item => item.id)).toEqual(["m1:0"]);
   await h.controller.reconcile(h.ctx);
@@ -151,17 +358,20 @@ test("manual and unmeasured smart modes retain diagrams without guessing termina
   h.mode.mode = "smart"; h.add(answer("m2")); await h.controller.reconcile(h.ctx); expect(h.openCount).toBe(0);
   expect(h.notices.some(text => text.includes("/diagram"))).toBe(true);
   await h.controller.diagrams(h.ctx); expect(h.openCount).toBe(1);
-  const auth = await authenticate(h.link("diagrams")); expect(diagramItems(await snapshot(auth))).toHaveLength(2);
+  const auth = await authenticate(h.launch("diagrams")); expect(diagramItems(await snapshot(auth))).toHaveLength(2);
 });
 
 test("HTML and diagrams use one listener and automatic diagrams do not displace the mockup", async () => {
   const h = host(); await h.controller.lifecycle(h.ctx, "start");
   await h.controller.show(h.ctx, { title: "Options", html: "<button data-choice='a'>A</button>" });
   expect(h.openCount).toBe(1);
-  const brain = await authenticate(h.link("brainstorming"));
+  const brain = await authenticate(h.launch("brainstorming"));
   h.add(answer("m1")); await h.controller.reconcile(h.ctx);
   expect(h.openCount).toBe(1);
-  const diagrams = await authenticate(h.link("diagrams")); expect(diagrams.base.origin).toBe(brain.base.origin);
+  expect(h.widgets.has("visual-companion-diagrams")).toBe(false);
+  expect(h.notices.some(text => text.includes("/diagram"))).toBe(true);
+  await h.controller.diagrams(h.ctx);
+  const diagrams = await authenticate(h.launch("diagrams")); expect(diagrams.base.origin).toBe(brain.base.origin);
   expect(activeScreen(await snapshot(brain))?.title).toBe("Options");
   expect(diagramItems(await snapshot(diagrams)).map(item => item.id)).toEqual(["m1:0"]);
   await h.controller.diagrams(h.ctx); expect(h.openCount).toBe(2);
@@ -169,8 +379,8 @@ test("HTML and diagrams use one listener and automatic diagrams do not displace 
 
 test("branch/reset changes immediately clear old HTML and show only the actual branch without auto-opening", async () => {
   const h = host(); await h.controller.lifecycle(h.ctx, "start"); h.add(answer("m1")); await h.controller.reconcile(h.ctx);
-  const diagrams = await authenticate(h.link("diagrams"));
-  await h.controller.show(h.ctx, { title: "Old", html: "Old" }); const brain = await authenticate(h.link("brainstorming"));
+  const diagrams = await authenticate(h.launch("diagrams"));
+  await h.controller.show(h.ctx, { title: "Old", html: "Old" }); const brain = await authenticate(h.launch("brainstorming"));
   h.setBranch([answer("other2")]); await h.controller.lifecycle(h.ctx, "branch");
   expect(diagramItems(await snapshot(diagrams)).map(item => item.id)).toEqual(["other2:0"]);
   expect((await snapshot(diagrams)).view).toMatchObject({ selection: "restore" });
@@ -188,10 +398,11 @@ test("silent rewind is reconciled before output and old event IDs are revoked", 
   const h = host(); await h.controller.lifecycle(h.ctx, "start");
   const old = await h.controller.show(h.ctx, { title: "Old", html: "Old" });
   h.add(answer("m1")); await h.controller.reconcile(h.ctx);
-  const auth = await authenticate(h.link("diagrams"));
+  await h.controller.diagrams(h.ctx);
+  const auth = await authenticate(h.launch("diagrams"));
   h.setBranch([answer("new2")]); await h.controller.reconcile(h.ctx);
   await expect(h.controller.events(h.ctx, old.screenId)).rejects.toThrow();
-  expect(h.openCount).toBe(1);
+  expect(h.openCount).toBe(2);
   expect(diagramItems(await snapshot(auth)).map(item => item.id)).toEqual(["new2:0"]);
 });
 
@@ -200,7 +411,7 @@ test("late CLI completion after branch/reset/shutdown cannot publish or return a
     const h = host(); await h.controller.lifecycle(h.ctx, "start");
     const gate = Promise.withResolvers<void>(); h.pauseCreate(gate.promise);
     const pending = h.controller.show(h.ctx, { title: "Old", html: "Old" });
-    await h.creating; const auth = await authenticate(h.link("brainstorming"));
+    await h.creating; const auth = await authenticate(h.launch("brainstorming"));
     h.setBranch([answer("next2")]); await h.controller.lifecycle(h.ctx, reason);
     if (reason !== "shutdown") expect(activeScreen(await snapshot(auth))).toBeNull();
     gate.resolve(); await expect(pending).rejects.toThrow();
@@ -210,7 +421,7 @@ test("late CLI completion after branch/reset/shutdown cannot publish or return a
 
 test("session switch and restart revoke old HTTP access without replaying stored diagrams", async () => {
   const h = host(); await h.controller.lifecycle(h.ctx, "start"); h.add(answer("m1")); await h.controller.reconcile(h.ctx);
-  const auth = await authenticate(h.link("diagrams")); h.setSession("session-b"); h.setBranch([answer("old2")]);
+  const auth = await authenticate(h.launch("diagrams")); h.setSession("session-b"); h.setBranch([answer("old2")]);
   await h.controller.lifecycle(h.ctx, "switch");
   await expect(fetch(new URL("state", auth.base), { headers: { Cookie: auth.cookie } })).rejects.toThrow();
   await h.controller.reconcile(h.ctx); expect(h.openCount).toBe(1);
@@ -219,17 +430,17 @@ test("session switch and restart revoke old HTTP access without replaying stored
 
 test("four-hour expiry recovers only on the next permitted explicit action", async () => {
   let now = 0; const h = host({ local: true, now: () => now }); await h.controller.lifecycle(h.ctx, "start");
-  await h.controller.show(h.ctx, { title: "First", html: "First" }); const old = await authenticate(h.link("brainstorming"));
+  await h.controller.show(h.ctx, { title: "First", html: "First" }); const old = await authenticate(h.launch("brainstorming"));
   now = 4 * 60 * 60 * 1000; await fetch(new URL("state", old.base), { headers: { Cookie: old.cookie } }).catch(() => {});
   const next = await h.controller.show(h.ctx, { title: "Second", html: "Second" });
-  const current = await authenticate(h.link("brainstorming")); expect(current.config.epoch).not.toBe(old.config.epoch);
+  const current = await authenticate(h.launch("brainstorming")); expect(current.config.epoch).not.toBe(old.config.epoch);
   expect(activeScreen(await snapshot(current))?.id).toBe(next.screenId); expect(h.calls).toEqual([]);
 });
 
 test("production registry serves the complete local worker/WASM graph through authenticated routes", async () => {
   const h = host({ local: true }); await h.controller.lifecycle(h.ctx, "start");
   await h.controller.show(h.ctx, { title: "Local", html: "<output id='x'></output><script>ui.text('x',42)</script>" });
-  const auth = await authenticate(h.link("brainstorming")); expect(auth.config.entry).toBe("app/brainstorming.js");
+  const auth = await authenticate(h.launch("brainstorming")); expect(auth.config.entry).toBe("app/brainstorming.js");
   const ids = ["brainstorming.js", "brainstorming.html", "brainstorming.css", "channel.js", "sandbox.js", "markup.js", "runtime.worker.js", "purify.es.mjs", "module-ES6BEMUI.mjs", "chunk-V2S4ZYJR.mjs", "quickjs-ffi-types.mjs", "ffi.mjs", "emscripten-module.browser.mjs", "emscripten-module.wasm"];
   for (const id of ids) {
     const response = await fetch(new URL("app/" + id, auth.base), { headers: { Cookie: auth.cookie } });
@@ -241,7 +452,7 @@ test("production registry serves the complete local worker/WASM graph through au
   }
   expect((await fetch(new URL("app/package.json", auth.base), { headers: { Cookie: auth.cookie } })).status).toBe(404);
   h.add(answer("m1")); await h.controller.reconcile(h.ctx);
-  const diagrams = await authenticate(h.link("diagrams"));
+  const diagrams = await authenticate(h.launch("diagrams"));
   expect(diagrams.config.entry).toBe("app/diagrams.js");
   for (const id of ["diagrams.js", "diagrams.html", "diagrams.css", "channel.js", "mermaid.min.js", "purify.min.js"]) {
     expect((await fetch(new URL("app/" + id, diagrams.base), { headers: { Cookie: diagrams.cookie } })).status).toBe(200);
@@ -273,14 +484,14 @@ test("branch changes preserve manual-close muting until diagram resume or explic
 test("actual idle stop clears host feedback and private links without a second timer", async () => {
   let now = 0; const h = host({ remote: true, now: () => now }); await h.controller.lifecycle(h.ctx, "start");
   const first = await h.controller.show(h.ctx, { title: "Expired", html: "Expired" });
-  const auth = await authenticate(h.link("brainstorming"));
+  const auth = await authenticate(h.launch("brainstorming"));
   now = 4 * 60 * 60 * 1000; await fetch(new URL("state", auth.base), { headers: { Cookie: auth.cookie } }).catch(() => {});
   expect(h.widgets.size).toBe(0);
   await expect(h.controller.events(h.ctx, first.screenId)).rejects.toThrow();
   h.mode.mode = "auto"; h.add(answer("ssh2")); await h.controller.reconcile(h.ctx);
   expect(h.openCount).toBe(0); expect(h.widgets.size).toBe(0);
   await h.controller.show(h.ctx, { title: "Allowed", html: "Allowed" });
-  const current = await authenticate(h.link("brainstorming")); expect(current.config.epoch).not.toBe(auth.config.epoch);
+  const current = await authenticate(h.launch("brainstorming")); expect(current.config.epoch).not.toBe(auth.config.epoch);
   expect(h.confirms).toBe(2);
 });
 
@@ -304,10 +515,10 @@ test("a branch change at the first async boundary cannot authorize old HTML", as
 test("the first HTML action at four hours rotates its listener and asks fresh consent without a preflight request", async () => {
   let now = 0; const h = host({ local: true, now: () => now }); await h.controller.lifecycle(h.ctx, "start");
   await h.controller.show(h.ctx, { title: "Before", html: "Before" });
-  const previous = await authenticate(h.link("brainstorming"));
+  const previous = await authenticate(h.launch("brainstorming"));
   now = 4 * 60 * 60 * 1000;
   const shown = await h.controller.show(h.ctx, { title: "After", html: "After" });
-  const current = await authenticate(h.link("brainstorming"));
+  const current = await authenticate(h.launch("brainstorming"));
   expect(current.config.epoch).not.toBe(previous.config.epoch);
   expect(activeScreen(await snapshot(current))?.id).toBe(shown.screenId); expect(h.confirms).toBe(2);
 });
@@ -315,9 +526,9 @@ test("the first HTML action at four hours rotates its listener and asks fresh co
 test("the first manual diagram action at four hours restores the actual history without a preflight request", async () => {
   let now = 0; const h = host({ local: true, now: () => now }); await h.controller.lifecycle(h.ctx, "start");
   h.add(answer("m1")); await h.controller.reconcile(h.ctx);
-  const previous = await authenticate(h.link("diagrams"));
+  const previous = await authenticate(h.launch("diagrams"));
   now = 4 * 60 * 60 * 1000; await h.controller.diagrams(h.ctx);
-  const current = await authenticate(h.link("diagrams"));
+  const current = await authenticate(h.launch("diagrams"));
   expect(current.config.epoch).not.toBe(previous.config.epoch);
   expect(diagramItems(await snapshot(current)).map(item => item.id)).toEqual(["m1:0"]);
 });
@@ -325,7 +536,7 @@ test("the first manual diagram action at four hours restores the actual history 
 test("idle rotation remembers an undiscovered manual close until explicit diagram resume", async () => {
   let now = 0; const h = host({ now: () => now }); await h.controller.lifecycle(h.ctx, "start");
   h.add(answer("m1")); await h.controller.reconcile(h.ctx);
-  const previous = await authenticate(h.link("diagrams"));
+  const previous = await authenticate(h.launch("diagrams"));
   h.tabs.splice(0); now = 4 * 60 * 60 * 1000;
   h.add(answer("m2")); await h.controller.reconcile(h.ctx);
   expect(h.openCount).toBe(1);
@@ -334,7 +545,7 @@ test("idle rotation remembers an undiscovered manual close until explicit diagra
   expect(h.openCount).toBe(1);
   await h.controller.diagrams(h.ctx);
   expect(h.openCount).toBe(2);
-  const current = await authenticate(h.link("diagrams"));
+  const current = await authenticate(h.launch("diagrams"));
   expect(current.config.epoch).not.toBe(previous.config.epoch);
   expect(diagramItems(await snapshot(current)).map(item => item.id)).toEqual(["m1:0", "m2:0", "m3:0"]);
   expect(h.mode.muted).toBe(false);
@@ -344,10 +555,10 @@ test("an idle presentation cannot revoke fresh consent when its old CLI reply ar
   let now = 0; const h = host({ now: () => now }); await h.controller.lifecycle(h.ctx, "start");
   const gate = Promise.withResolvers<void>(); h.pauseCreate(gate.promise);
   const old = h.controller.show(h.ctx, { title: "Old", html: "Old" }); await h.creating;
-  const expired = await authenticate(h.link("brainstorming")); now = 4 * 60 * 60 * 1000;
+  const expired = await authenticate(h.launch("brainstorming")); now = 4 * 60 * 60 * 1000;
   await fetch(new URL("state", expired.base), { headers: { Cookie: expired.cookie } }).catch(() => {});
   const next = h.controller.show(h.ctx, { title: "New", html: "New" }); gate.resolve();
   await expect(old).rejects.toThrow(); const shown = await next;
-  const current = await authenticate(h.link("brainstorming"));
+  const current = await authenticate(h.launch("brainstorming"));
   expect(activeScreen(await snapshot(current))?.id).toBe(shown.screenId); expect(h.confirms).toBe(2);
 });

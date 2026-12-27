@@ -1,7 +1,7 @@
 import { cliCommand, createRunner, type Environment, type Run } from "./orca";
 import type { Channel } from "./wire";
 
-export type Presentation = "opened" | "updated" | "link" | "closed" | "pending";
+export type Presentation = "opened" | "updated" | "link" | "closed" | "pending" | "loading";
 export interface PlacementOptions {
   ready?: (channel: Channel) => boolean;
 }
@@ -13,6 +13,7 @@ interface State {
   pageId?: string;
   verified?: boolean;
   base?: string;
+  launch?: string;
 }
 
 export function target(env: Environment): "ssh" | "orca" | "local" {
@@ -90,10 +91,11 @@ export function createPlacement(env: Environment, run: Run = createRunner(env), 
       if (state.pageId) {
         const page = tabs.find(page => page.browserPageId === state.pageId);
         if (page) {
-          if (page.worktreeId !== worktree || page.url !== state.base || page.url !== base) return "link";
+          if (page.worktreeId !== worktree || state.base !== base || (page.url !== base && page.url !== state.launch)) return "link";
+          if (page.url === base) state.launch = undefined;
           state.verified = true;
           state.suppressed = false;
-          return options.ready?.(channel) ? "updated" : "pending";
+          return options.ready?.(channel) ? "updated" : "loading";
         }
         if (!state.verified) return "link";
         // Только успешный полный список подтверждает закрытие известной страницы
@@ -122,6 +124,7 @@ export function createPlacement(env: Environment, run: Run = createRunner(env), 
       const previousIds = new Set(tabs.map(page => page.browserPageId));
       state.attempted = true;
       state.base = base;
+      state.launch = value;
       const created = await command(["browser", "tab", "create", "--url", value, "--worktree", `id:${worktree}`, "--split", "right", "--json"]);
       if (!current()) return "closed";
       if (typeof created.browserPageId !== "string" || !created.browserPageId || previousIds.has(created.browserPageId)) return "link";
@@ -129,10 +132,11 @@ export function createPlacement(env: Environment, run: Run = createRunner(env), 
       tabs = await pages();
       if (!current()) return "closed";
       const page = tabs.find(page => page.browserPageId === state.pageId);
-      if (!page || page.worktreeId !== worktree || page.url !== base) return "link";
+      if (!page || page.worktreeId !== worktree || (page.url !== base && page.url !== state.launch)) return "link";
+      if (page.url === base) state.launch = undefined;
       state.verified = true;
       state.suppressed = false;
-      return options.ready?.(channel) ? "opened" : "pending";
+      return options.ready?.(channel) ? "opened" : "loading";
     } catch {
       return current() ? "link" : "closed";
     }
