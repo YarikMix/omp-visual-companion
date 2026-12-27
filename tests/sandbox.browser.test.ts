@@ -105,6 +105,20 @@ test("QuickJS counter, input, keyboard, inline handler and snapshot preserve act
   expect(previewExternalRequests(page)).toEqual([]);
 }), 20000);
 
+test("programmatic textarea changes update ui.value in the same and subsequent handlers", () => withSandbox(async page => {
+  await show(page, `<textarea id="field">old</textarea><button id="change">Change</button><button id="read">Read</button><output id="same"></output><output id="later"></output><script>
+    ui.on('change','click',()=>{ui.text('field','new');ui.text('same',ui.value('field'))});
+    ui.on('read','click',()=>ui.text('later',ui.value('field')));
+  </script>`);
+  const frame = frameOf(page)!;
+  await frame.locator("#change").click();
+  await browserExpect(frame.locator("#field")).toHaveValue("new");
+  expect((await page.evaluate(() => window.handle.snapshot())).values.field).toBe("new");
+  await browserExpect(frame.locator("#same")).toHaveText("new");
+  await frame.locator("#read").click();
+  await browserExpect(frame.locator("#later")).toHaveText("new");
+}), 20000);
+
 test("inert malformed markup, CSS, SVG, fonts, forms and VM browser probes cannot request or navigate", () => withSandbox(async page => {
   const hostRequests: string[] = [];
   const navigations: string[] = [];

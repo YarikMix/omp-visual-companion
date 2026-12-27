@@ -97,6 +97,18 @@ test("channel exchange is single use, scoped, origin bound and never in a query"
   expect((await fetch(auth.base + "state", { headers: { Cookie: auth.cookie, Host: "evil.invalid" } })).status).toBe(403);
 });
 
+test("an unused launch survives repeated links but rotates after consumption or expiry", async () => {
+  let now = 0; const session = await setup(() => {}, { now: () => now });
+  const original = session.url("brainstorming");
+  expect(session.url("brainstorming")).toBe(original);
+  await exchange(session);
+  const next = session.url("brainstorming"); expect(next).not.toBe(original);
+  now = 60_000;
+  const renewed = session.url("brainstorming"); expect(renewed).not.toBe(next);
+  expect((await fetch(new URL("exchange", next), { method: "POST", headers: { Origin: new URL(next).origin }, body: JSON.stringify({ token: new URL(next).hash.slice(1) }) })).status).toBe(403);
+  await exchange(session);
+});
+
 test("launch links expire and cannot cross sessions or channels", async () => {
   let now = 0;
   const a = await setup(() => {}, { now: () => now });

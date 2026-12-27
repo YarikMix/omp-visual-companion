@@ -62,6 +62,35 @@ test("full issue labels fit both narrow panels; keyboard zoom, fit and history r
   await browserExpect(page.locator("#viewport svg")).toHaveCount(0);
 }), 20000);
 
+test("branch restoration clears selection even for shared IDs until explicit selection or a new response", () => withPreview(async page => {
+  const session = previewSession(page);
+  session.publish({ channel: "diagrams", items: [item("shared")] });
+  await browserExpect(page.locator("#viewport svg")).toBeVisible();
+  session.publish({ channel: "diagrams", items: [item("shared"), item("restored")], selection: "restore" });
+  await browserExpect(page.locator("#history option")).toHaveCount(2);
+  await browserExpect(page.locator("#history")).toHaveValue("");
+  await browserExpect(page.locator("#viewport svg")).toHaveCount(0);
+  await page.locator("#history").selectOption("restored");
+  await browserExpect(page.locator("#viewport svg")).toBeVisible();
+  session.publish({ channel: "diagrams", items: [item("shared"), item("restored")], selection: "restore" });
+  await browserExpect(page.locator("#history")).toHaveValue("");
+  session.publish({ channel: "diagrams", items: [item("shared"), item("restored"), item("fresh")] });
+  await browserExpect(page.locator("#history")).toHaveValue("fresh");
+}), 20000);
+
+test("session termination clears diagram history and cancels transport retry", () => withPreview(async page => {
+  const session = previewSession(page);
+  session.publish({ channel: "diagrams", items: [item("ending")] });
+  await browserExpect(page.locator("#viewport svg")).toBeVisible();
+  await page.clock.install();
+  let reconnects = 0; page.on("websocket", () => reconnects++);
+  await session.stop();
+  await browserExpect(page.locator("#history option")).toHaveCount(0);
+  await browserExpect(page.locator("#viewport svg")).toHaveCount(0);
+  await page.clock.fastForward(2000);
+  expect(reconnects).toBe(0);
+}), 20000);
+
 async function settleViewport(page: Page) {
   await page.evaluate(async () => {
     for (let index = 0; index < 2; index++) {

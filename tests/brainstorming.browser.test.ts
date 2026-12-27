@@ -2,9 +2,10 @@ import { expect, test } from "bun:test";
 import { expect as browserExpect, type Page } from "@playwright/test";
 import { withPreview, previewExternalRequests, previewSession } from "./browser";
 import type { BrowserBundle, Selection } from "../src/wire";
+import { startSession } from "../src/session";
 
 declare global {
-  interface Window { nextRejectedRender: Promise<void> }
+  interface Window { nextRejectedRender: Promise<void>; fixtureSocket?: WebSocket }
 }
 
 async function bundle(): Promise<BrowserBundle> {
@@ -37,6 +38,68 @@ async function ready(page: Page) {
   await browserExpect.poll(() => previewSession(page).ready("brainstorming")).toBe(true);
 }
 const frame = (page: Page) => page.frames().find(f => f !== page.mainFrame() && f.url() === "about:srcdoc")!;
+
+test("idle expiration releases runtime and history without retrying the ended session", async () => {
+  let now = 0;
+  const session = await startSession(crypto.randomUUID(), () => {}, { now: () => now, browserAssets: { brainstorming: await bundle() } });
+  try {
+    await withPreview(async page => {
+      session.publish({ channel: "brainstorming", screen: { id: "idle", title: "Idle", html, assets: {} } });
+      await browserExpect.poll(() => session.ready("brainstorming")).toBe(true);
+      expect(page.workers()).toHaveLength(1);
+      await page.clock.install();
+      let reconnects = 0; page.on("websocket", () => reconnects++);
+      now = 4 * 60 * 60 * 1000;
+      expect(await session.healthy()).toBe(false);
+      await browserExpect(page.locator("iframe")).toHaveCount(0);
+      await browserExpect(page.locator("#screens option")).toHaveCount(0);
+      await browserExpect.poll(() => page.workers().length).toBe(0);
+      await page.clock.fastForward(2000);
+      expect(reconnects).toBe(0);
+    }, { channel: "brainstorming", url: session.url("brainstorming") });
+  } finally { await session.stop(); }
+}, 20000);
+
+for (const selected of [true, false]) {
+  test(`disconnected ${selected ? "selection" : "empty snapshot"} is replayed only after same-screen readiness`, async () => {
+    const events: Selection[] = [];
+    await withPreview(async page => {
+      await page.addInitScript(() => {
+        const Native = WebSocket;
+        window.WebSocket = class extends Native {
+          constructor(url: string | URL, protocols?: string | string[]) {
+            super(url, protocols); window.fixtureSocket = this;
+          }
+        };
+      });
+      await page.reload(); publish(page, "reconnect"); await ready(page);
+      await browserExpect.poll(() => page.evaluate(() => window.fixtureSocket?.readyState)).toBe(1);
+      await page.clock.install(); await page.clock.pauseAt(new Date());
+      const stamp = await frame(page).locator("#stamp").textContent();
+      if (!selected) {
+        await frame(page).locator("#a").click();
+        await browserExpect.poll(() => events.at(-1)?.selectedChoices).toEqual(["a"]);
+      }
+      await page.evaluate(() => window.fixtureSocket!.close(4000));
+      await browserExpect.poll(() => previewSession(page).ready("brainstorming")).toBe(false);
+      await frame(page).locator("#a").click();
+      await browserExpect(frame(page).locator("#a")).toHaveAttribute("aria-pressed", String(selected));
+      await page.clock.fastForward(1000);
+      await ready(page);
+      await browserExpect.poll(() => events.at(-1)?.selectedChoices).toEqual(selected ? ["a"] : []);
+      expect(await frame(page).locator("#stamp").textContent()).toBe(stamp);
+      expect(page.workers()).toHaveLength(1);
+      await page.evaluate(() => window.fixtureSocket!.close(4000));
+      await browserExpect.poll(() => previewSession(page).ready("brainstorming")).toBe(false);
+      await frame(page).locator("#b").click();
+      await browserExpect(frame(page).locator("#b")).toHaveAttribute("aria-pressed", "true");
+      publish(page, "replacement"); await page.clock.fastForward(1000); await ready(page);
+      await frame(page).locator("#e").click();
+      await browserExpect.poll(() => events.at(-1)?.selectedChoices).toEqual(["e"]);
+      expect(events.some(event => event.screenId === "replacement" && event.selectedChoices.includes("b"))).toBe(false);
+    }, { channel: "brainstorming", bundle: await bundle(), onSelection: event => events.push(event) });
+  }, 20000);
+}
 
 test("legacy groups, nested choices, keyboard, focus and explicit VM feedback", async () => {
   const events: Selection[] = [];

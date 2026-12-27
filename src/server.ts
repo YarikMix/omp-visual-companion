@@ -233,6 +233,7 @@ export function createChannelServer(
     let selectedChoices: string[] = [];
     if (view.channel === "diagrams") {
       next = { channel: view.channel, items: view.items.map(item => ({ ...item })) };
+      if (view.selection) next.selection = view.selection;
     } else if (!view.screen) {
       next = { channel: view.channel, screen: null };
     } else {
@@ -276,7 +277,10 @@ export function createChannelServer(
       state.bundle = undefined;
       state.frame = { type: "view", epoch, sequence: ++sequence, selectedChoices: [], view: state.frame.view.channel === "diagrams" ? { channel: "diagrams", items: [] } : { channel: "brainstorming", screen: null } };
     }
-    for (const client of clients) client.close(1001, "Session stopped");
+    for (const client of clients) {
+      client.send(JSON.stringify({ type: "stopped", epoch }));
+      client.close(4001, "Session stopped");
+    }
     clients.clear();
     stopPromise = server.stop(true);
     onStop();
@@ -287,10 +291,10 @@ export function createChannelServer(
   return {
     url(channel) {
       if (!active()) throw new Error("Session stopped");
-      const token = randomBytes(32).toString("hex");
-      states[channel].launch = { token, expires: now() + LINK_MS };
+      const state = states[channel];
+      if (!state.launch || now() >= state.launch.expires) state.launch = { token: randomBytes(32).toString("hex"), expires: now() + LINK_MS };
       touch();
-      return `${server.url.origin}/c/${channel}/#${token}`;
+      return `${server.url.origin}/c/${channel}/#${state.launch.token}`;
     },
     publish,
     clear(channel) { publish(channel === "diagrams" ? { channel, items: [] } : { channel, screen: null }); },

@@ -73,6 +73,20 @@ test("registered tools enforce the public result contract and diagram commands c
   expect((await h.call("visual_events", { screenId: id })).isError).toBe(true);
 });
 
+test("a branch with a new session ID restores tools and diagram mode while revoking pending approval", async () => {
+  const gate = Promise.withResolvers<boolean>(); const entered = Promise.withResolvers<void>();
+  const h = extensionHost({ confirm: () => { entered.resolve(); return gate.promise; } });
+  await h.emit("session_start"); await h.command("manual");
+  const pending = h.call("visual_show", { title: "Old", html: "Old" }); await entered.promise;
+  h.setSession("branched-session"); h.setBranch([answer("branch1")]); await h.emit("session_branch");
+  gate.resolve(true); expect((await pending).isError).toBe(true);
+  expect(sessionMode(h.ctx)?.mode).toBe("auto");
+  await h.command(); const auth = await authenticate(h.link("diagrams"));
+  expect((await snapshot(auth)).view).toMatchObject({ items: [{ id: "branch1:0" }] });
+  expect((await h.call("visual_show", { title: "New", html: "New" })).isError).not.toBe(true);
+  expect(h.confirms).toBe(2);
+});
+
 test("without UI or after explicit refusal HTML fails closed and refusal never prompts again", async () => {
   for (const options of [{ ui: false }, { confirm: async () => false }]) {
     const h = extensionHost(options); await h.emit("session_start");
@@ -300,7 +314,12 @@ test("real OMP consent and lifecycle drive the production browser, QuickJS feedb
       cwd: process.env.HOME, agentDir: process.env.PI_CODING_AGENT_DIR,
       settings: Settings.isolated({ "advisor.enabled": false, "memory.backend": "off", "providers.cacheWarming": "off" }),
       sessionManager: SessionManager.inMemory(process.env.HOME), model,
-      extensions: [api => companion(api, { env: {} })], disableExtensionDiscovery: true,
+      extensions: [api => {
+        companion(api, { env: {} });
+        for (const event of ['session_start', 'session_branch'] as const) api.on(event, (_event, ctx) => {
+          console.log(JSON.stringify({ type: 'fixture_owner', sessionId: ctx.sessionManager.getSessionId() }));
+        });
+      }], disableExtensionDiscovery: true,
       skills: [], rules: [], contextFiles: [], noContextFiles: true, promptTemplates: [], slashCommands: [],
       enableMCP: false, enableLsp: false, enableIrc: false, skipPythonPreflight: true,
       bindProcessState: false, cacheWarming: "off", autoTitle: false, hasUI: true,
@@ -350,10 +369,10 @@ test("real OMP consent and lifecycle drive the production browser, QuickJS feedb
     waiters.clear();
   });
   let sequence = 0;
-  const command = async (type: string) => {
-    const id = "command-" + ++sequence; send({ type, id });
+  const command = async (type: string, args: Record<string, unknown> = {}) => {
+    const id = "command-" + ++sequence; send({ type, id, ...args });
     const response = await waitFor(frame => frame.type === "response" && frame.id === id);
-    expect(response.success).toBe(true); return response;
+    expect(response).toMatchObject({ success: true }); return response;
   };
   const call = async (name: string, args: Record<string, unknown> = {}) => {
     const start = frames.length; const id = "prompt-" + ++sequence;
@@ -387,10 +406,21 @@ test("real OMP consent and lifecycle drive the production browser, QuickJS feedb
       await browserExpect.poll(async () => (await call("visual_events", { screenId: first.screenId })).details).toEqual({ event: { screenId: first.screenId, selectedChoices: ["picked"], choice: "picked" } });
       expect(page.workers()).toHaveLength(1);
       expect(new URL(page.url()).hash).toBe("");
-      await command("clear_context"); await browserExpect(page.locator("iframe")).toHaveCount(0);
+      const beforeBranch = frames.findLast(frame => frame.type === "fixture_owner")!.sessionId;
+      const entries = z.object({ entries: z.array(z.object({ id: z.string(), type: z.string(), message: z.object({ role: z.string() }).passthrough().optional() }).passthrough()) }).parse((await command("get_entries")).data);
+      const user = entries.entries.findLast(entry => entry.type === "message" && entry.message?.role === "user");
+      expect(user).toBeDefined();
+      await command("branch", { entryId: user!.id });
+      expect(frames.findLast(frame => frame.type === "fixture_owner")!.sessionId).not.toBe(beforeBranch);
+      await browserExpect(page.locator("iframe")).toHaveCount(0);
+      await browserExpect.poll(() => page.workers().length).toBe(0);
       expect((await call("visual_events", { screenId: first.screenId })).isError).toBe(true);
-      approve = true;
-      const replacement = await call("visual_show", input); expect(replacement.isError).toBe(false); expect(confirmations).toHaveLength(2);
+      expect(previewExternalRequests(page)).toEqual([]);
+    }, { channel: "brainstorming", url: link() });
+    approve = true;
+    const replacement = await call("visual_show", input); expect(replacement.isError).toBe(false); expect(confirmations).toHaveLength(2);
+    await withPreview(async page => {
+      const active = page.frameLocator("#live iframe");
       await browserExpect(active.locator("#count")).toHaveText("41");
       expect((await call("visual_close")).details).toEqual({ closed: true });
       await browserExpect(page.locator("iframe")).toHaveCount(0);

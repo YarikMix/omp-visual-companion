@@ -76,7 +76,6 @@ export function createPlacement(env: Environment, run: Run = createRunner(env), 
     origin ??= url.origin;
     url.hash = "";
     const base = url.href;
-    if (state.base && state.base !== base) return "link";
     try {
       const result = await command(["terminal", "list", "--json"]);
       if (!current()) return "closed";
@@ -91,7 +90,7 @@ export function createPlacement(env: Environment, run: Run = createRunner(env), 
       if (state.pageId) {
         const page = tabs.find(page => page.browserPageId === state.pageId);
         if (page) {
-          if (page.worktreeId !== worktree || page.url !== base) return "link";
+          if (page.worktreeId !== worktree || page.url !== state.base || page.url !== base) return "link";
           state.verified = true;
           state.suppressed = false;
           return options.ready?.(channel) ? "updated" : "pending";
@@ -101,9 +100,11 @@ export function createPlacement(env: Environment, run: Run = createRunner(env), 
         state.verified = false;
         state.pageId = undefined;
         state.attempted = false;
+        state.base = undefined;
         state.suppressed = true;
         if (!explicit) return "closed";
       }
+      if (state.base && state.base !== base) return "link";
       // Ответ мог потеряться после записи: неизвестное создание не повторяем
       if (state.attempted) return "link";
       if (tabs.some(page => page.worktreeId === worktree)) {
@@ -143,6 +144,11 @@ export function createPlacement(env: Environment, run: Run = createRunner(env), 
       const result = queue.then(() => perform(channel, url, explicit, generation));
       queue = result.catch(() => {});
       return result;
+    },
+    rotate(): void {
+      // Новый listener не стирает доказанное закрытие или ID ещё открытой страницы
+      origin = undefined;
+      for (const state of Object.values(states)) state.generation++;
     },
     forget(channel: Channel): void {
       // Не закрываем и не перенаправляем страницу: запоздалый ответ теряет право действовать

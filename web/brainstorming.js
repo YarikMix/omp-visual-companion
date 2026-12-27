@@ -184,10 +184,15 @@ async function start() {
     initialized = true;
     handle = result;
     capture(); options();
-  });
-  addEventListener('pagehide', () => {
-    ++generation; ++browsing; subscription(); disposeScreen(live); disposeScreen(archive); history.clear();
-  }, { once: true });
+  }, undefined, cleanup);
+  function cleanup() {
+    ++generation; ++browsing;
+    disposeScreen(live); disposeScreen(archive); handle = undefined;
+    history.clear(); totalBytes = 0; activeId = null;
+    live.replaceChildren(); archive.replaceChildren(); selector.replaceChildren();
+    status.textContent = 'Session ended';
+  }
+  addEventListener('pagehide', () => { subscription(); cleanup(); }, { once: true });
 }
 start().catch(error => {
   const alert = document.createElement('p'); alert.setAttribute('role', 'alert'); alert.textContent = `Preview unavailable: ${error.message}`; document.body.append(alert);

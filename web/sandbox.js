@@ -280,7 +280,7 @@ async function mount(container, screen, emit, saved, selectedChoices = []) {
       pump();
     };
     inFlight = ++nextRequest;
-    worker.postMessage({ type: 'init', screenId: screen.id, request: inFlight, nodes: [...prepared.nodes.keys()], values: prepared.values, scripts: prepared.scripts });
+    worker.postMessage({ type: 'init', screenId: screen.id, request: inFlight, nodes: [...prepared.nodes.keys()], values: prepared.values, textareas: [...prepared.nodes.values()].filter(node => node.localName === 'textarea').map(node => node.id), scripts: prepared.scripts });
     await finished.promise;
   } catch (error) { if (!disposed) fail(error.message); }
   return handle;

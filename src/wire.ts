@@ -7,7 +7,7 @@ export interface Screen {
   html: string;
   assets: Record<string, Uint8Array>;
 }
-export type View = { channel: "diagrams"; items: Diagram[] } | { channel: "brainstorming"; screen: Screen | null };
+export type View = { channel: "diagrams"; items: Diagram[]; selection?: "restore" | "latest" } | { channel: "brainstorming"; screen: Screen | null };
 export interface Selection {
   screenId: string;
   selectedChoices: string[];
@@ -35,7 +35,7 @@ export interface Session {
   stop(): Promise<void>;
 }
 export type BrowserScreen = Omit<Screen, "assets"> & { assets: Record<string, string> };
-export type BrowserView = { channel: "diagrams"; items: Diagram[] } | { channel: "brainstorming"; screen: BrowserScreen | null };
+export type BrowserView = { channel: "diagrams"; items: Diagram[]; selection?: "restore" | "latest" } | { channel: "brainstorming"; screen: BrowserScreen | null };
 export interface ViewFrame {
   type: "view";
   epoch: string;

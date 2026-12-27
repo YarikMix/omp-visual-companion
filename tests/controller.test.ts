@@ -133,6 +133,18 @@ test("manual close suppresses automatic reopening until explicit diagram resume 
   await h.controller.diagrams(h.ctx); expect(h.openCount).toBe(2); expect(h.mode.muted).toBe(false);
 });
 
+test("parallel shows keep the already-created page launch usable before delayed bootstrap", async () => {
+  const h = host(); await h.controller.lifecycle(h.ctx, "start");
+  const input = { title: "Delayed", html: "<button>Delayed</button>" };
+  const results = await Promise.all([h.controller.show(h.ctx, input), h.controller.show(h.ctx, input)]);
+  expect(results[0]?.screenId).toBe(results[1]?.screenId);
+  const create = h.calls.find(args => args[2] === "create")!;
+  const original = create[create.indexOf("--url") + 1]!;
+  const auth = await authenticate(original);
+  expect(activeScreen(await snapshot(auth))?.title).toBe("Delayed");
+  expect(h.openCount).toBe(1);
+});
+
 test("manual and unmeasured smart modes retain diagrams without guessing terminal overflow", async () => {
   const h = host(); await h.controller.lifecycle(h.ctx, "start"); h.mode.mode = "manual";
   h.add(answer("m1")); await h.controller.reconcile(h.ctx); expect(h.openCount).toBe(0);
@@ -161,6 +173,9 @@ test("branch/reset changes immediately clear old HTML and show only the actual b
   await h.controller.show(h.ctx, { title: "Old", html: "Old" }); const brain = await authenticate(h.link("brainstorming"));
   h.setBranch([answer("other2")]); await h.controller.lifecycle(h.ctx, "branch");
   expect(diagramItems(await snapshot(diagrams)).map(item => item.id)).toEqual(["other2:0"]);
+  expect((await snapshot(diagrams)).view).toMatchObject({ selection: "restore" });
+  await h.controller.diagrams(h.ctx);
+  expect((await snapshot(diagrams)).view).toMatchObject({ selection: "latest" });
   expect(activeScreen(await snapshot(brain))).toBeNull(); expect(h.openCount).toBe(2);
   await h.controller.reconcile(h.ctx); expect(h.openCount).toBe(2);
   h.setBranch([answer("other2"), { type: "reset_boundary", id: "reset", parentId: null, timestamp: "2026-12-27T00:00:00Z" }]);
@@ -307,17 +322,22 @@ test("the first manual diagram action at four hours restores the actual history 
   expect(diagramItems(await snapshot(current)).map(item => item.id)).toEqual(["m1:0"]);
 });
 
-test("the first automatic diagram at four hours is shown exactly once rather than lost as seen", async () => {
+test("idle rotation remembers an undiscovered manual close until explicit diagram resume", async () => {
   let now = 0; const h = host({ now: () => now }); await h.controller.lifecycle(h.ctx, "start");
   h.add(answer("m1")); await h.controller.reconcile(h.ctx);
   const previous = await authenticate(h.link("diagrams"));
   h.tabs.splice(0); now = 4 * 60 * 60 * 1000;
   h.add(answer("m2")); await h.controller.reconcile(h.ctx);
+  expect(h.openCount).toBe(1);
+  expect(h.mode.muted).toBe(true);
+  h.add(answer("m3")); await h.controller.reconcile(h.ctx);
+  expect(h.openCount).toBe(1);
+  await h.controller.diagrams(h.ctx);
   expect(h.openCount).toBe(2);
   const current = await authenticate(h.link("diagrams"));
   expect(current.config.epoch).not.toBe(previous.config.epoch);
-  expect(diagramItems(await snapshot(current)).map(item => item.id)).toEqual(["m1:0", "m2:0"]);
-  await h.controller.reconcile(h.ctx); expect(h.openCount).toBe(2);
+  expect(diagramItems(await snapshot(current)).map(item => item.id)).toEqual(["m1:0", "m2:0", "m3:0"]);
+  expect(h.mode.muted).toBe(false);
 });
 
 test("an idle presentation cannot revoke fresh consent when its old CLI reply arrives", async () => {

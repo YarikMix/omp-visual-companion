@@ -64,16 +64,19 @@ class Owner {
     this.ctx.ui.setWidget("visual-companion-brainstorming", undefined);
   }
 
-  resetPreview(): void {
+  resetPreview(preservePlacement = false): void {
     this.consent.revoke();
     this.consent = new Consent();
     this.screens.clear();
     this.last = undefined;
     this.published = undefined;
     this.clearWidgets();
-    this.placement.forget("diagrams");
-    this.placement.forget("brainstorming");
-    this.placement = this.newPlacement();
+    if (preservePlacement) this.placement.rotate();
+    else {
+      this.placement.forget("diagrams");
+      this.placement.forget("brainstorming");
+      this.placement = this.newPlacement();
+    }
   }
 
   invalidate(entries: SessionEntry[]): void {
@@ -84,7 +87,7 @@ class Owner {
     if (this.session) {
       try {
         this.session.clear("brainstorming");
-        this.session.publish({ channel: "diagrams", items: this.items });
+        this.session.publish({ channel: "diagrams", items: this.items, selection: "restore" });
         this.published = this.items;
       } catch { /* Истёкший listener восстановится только при разрешённом показе */ }
     }
@@ -163,16 +166,13 @@ export function createController(getMode: (ctx: ExtensionContext) => SessionMode
     check(state, generation, ctx, signal, consent);
     await state.session?.stop();
     check(state, generation, ctx, signal, consent);
-    state.placement.forget("diagrams");
-    state.placement.forget("brainstorming");
-    state.placement = state.newPlacement();
     let created: Session | undefined;
     const session = await startSession(state.key + ":" + generation, event => { if (active === state) state.screens.accept(event); }, {
       browserAssets: assets, now: options.now,
       onStop() {
         if (!created || active !== state || state.session !== created) return;
         state.session = undefined;
-        state.resetPreview();
+        state.resetPreview(true);
       },
     });
     created = session;
@@ -180,8 +180,8 @@ export function createController(getMode: (ctx: ExtensionContext) => SessionMode
     state.session = session;
     state.last = undefined;
     state.screens.clear();
-    session.publish({ channel: "diagrams", items: state.items });
-    state.published = state.items;
+    session.publish({ channel: "diagrams", items: state.items, selection: "restore" });
+    state.published = undefined;
     return session;
   }
 
@@ -213,7 +213,8 @@ export function createController(getMode: (ctx: ExtensionContext) => SessionMode
   return {
     async lifecycle(ctx: ExtensionContext, reason: Lifecycle): Promise<void> {
       if (ctx.agent.kind !== "main") return;
-      if (reason === "start" || reason === "switch" || reason === "shutdown") {
+      if (reason === "start" || reason === "switch" || reason === "shutdown" ||
+          (reason === "branch" && active?.manager === ctx.sessionManager && active.id !== ctx.sessionManager.getSessionId())) {
         const previous = active;
         active = undefined;
         const stopped = previous?.stop();
@@ -270,7 +271,7 @@ export function createController(getMode: (ctx: ExtensionContext) => SessionMode
       state.mode.muted = false;
       await serialize(state, generation, ctx, async () => {
         const session = await listener(state, generation, ctx);
-        if (state.published !== state.items) { session.publish({ channel: "diagrams", items: state.items }); state.published = state.items; }
+        session.publish({ channel: "diagrams", items: state.items, selection: "latest" }); state.published = state.items;
         await present(state, generation, ctx, "diagrams", true);
       });
     },

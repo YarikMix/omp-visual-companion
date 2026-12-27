@@ -2,8 +2,10 @@
 /** @typedef {{items: Diagram[], selectedId: string|null, unread: number, zoom: number, left: number, top: number}} HistoryState */
 import { subscribe } from "./channel.js";
 
-/** @param {HistoryState} previous @param {Diagram[]} items @returns {HistoryState} */
-export function updateHistory(previous, items) {
+/** @param {HistoryState} previous @param {Diagram[]} items @param {"restore"|"latest"} [selection] @returns {HistoryState} */
+export function updateHistory(previous, items, selection) {
+  if (selection === "restore") return { items, selectedId: null, unread: 0, zoom: 1, left: 0, top: 0 };
+  if (selection === "latest") return { items, selectedId: items.at(-1)?.id ?? null, unread: 0, zoom: 1, left: 0, top: 0 };
   const selected = items.find(item => item.id === previous.selectedId);
   const wasLatest = previous.selectedId === previous.items.at(-1)?.id;
   if (!selected || (wasLatest && items.at(-1)?.id !== previous.selectedId)) {
@@ -196,13 +198,17 @@ async function mount() {
   observer.observe(viewport);
   const stop = subscribe("diagrams", async view => {
     const before = state.items.find(item => item.id === state.selectedId);
-    state = updateHistory(state, view.items);
+    state = updateHistory(state, view.items, view.selection);
     const after = state.items.find(item => item.id === state.selectedId);
     controls();
     if (before?.id === after?.id && before?.source === after?.source) return activeRender;
     fitted = true;
     activeRender = show();
     await activeRender;
+  }, undefined, () => {
+    observer.disconnect();
+    state = updateHistory(state, [], "restore");
+    activeRender = show();
   });
   window.addEventListener("pagehide", () => { stop(); observer.disconnect(); }, { once: true });
 }

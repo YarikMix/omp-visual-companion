@@ -65,8 +65,8 @@ const bootstrap = `
 (() => {
   const send = globalThis.__op, schedule = globalThis.__timer, cancel = globalThis.__cancel, fault = globalThis.__fault;
   delete globalThis.__op; delete globalThis.__timer; delete globalThis.__cancel; delete globalThis.__fault;
-  const nodes = new Set(globalThis.__nodes), values = globalThis.__values;
-  delete globalThis.__nodes; delete globalThis.__values;
+  const nodes = new Set(globalThis.__nodes), values = globalThis.__values, textareas = new Set(globalThis.__textareas);
+  delete globalThis.__nodes; delete globalThis.__values; delete globalThis.__textareas;
   const parse = JSON.parse;
   const listeners = new Map(), timers = new Map();
   let nextTimer = 0, listenerCount = 0;
@@ -82,7 +82,11 @@ const bootstrap = `
       if (!listeners.has(key)) listeners.set(key, []);
       listeners.get(key).push(handler);
     },
-    text(target, value) { send('text', id(target), text(value)); },
+    text(target, value) {
+      const key = id(target), next = text(value);
+      send('text', key, next);
+      if (textareas.has(key)) values[key] = next;
+    },
     value(target) {
       const key = id(target);
       if (!Object.hasOwn(values, key)) return '';
@@ -183,7 +187,7 @@ async function initialize(message) {
   });
   // Только сериализованные начальные данные пересекают границу VM
   deadline = performance.now() + 500;
-  checked(context.evalCode(`globalThis.__nodes=JSON.parse(${JSON.stringify(JSON.stringify(message.nodes))});globalThis.__values=JSON.parse(${JSON.stringify(JSON.stringify(message.values))});`, 'state.js', { type: 'global' }));
+  checked(context.evalCode(`globalThis.__nodes=JSON.parse(${JSON.stringify(JSON.stringify(message.nodes))});globalThis.__values=JSON.parse(${JSON.stringify(JSON.stringify(message.values))});globalThis.__textareas=JSON.parse(${JSON.stringify(JSON.stringify(message.textareas))});`, 'state.js', { type: 'global' }));
   const result = context.evalCode(bootstrap, 'ui.js', { type: 'global' });
   if (result.error) { checked(result); return; }
   dispatch = context.getProp(result.value, 'dispatch');
