@@ -1,0 +1,19 @@
+flowchart TD
+    UI[Web application] --> API[Shared API contract]
+    API --> PROTOTYPE
+    API -.-> PROD
+
+    subgraph PROTOTYPE[Prototype implementation]
+        PC[Request handlers] --> PS[Business services]
+        PS --> PR[Repositories]
+        PS --> PA[Infrastructure adapters]
+    end
+
+    subgraph PROD[Production implementation]
+        GC[Request handlers] --> GS[Business services]
+        GS --> GR[Repositories]
+        GS --> GA[Infrastructure adapters]
+    end
+
+    PROD -.-> A[Inside the existing application]
+    PROD -.-> B[Separately deployed service]

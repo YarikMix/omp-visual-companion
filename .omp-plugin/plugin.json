@@ -1,0 +1,10 @@
+{
+  "name": "omp-visual-companion",
+  "version": "0.1.0",
+  "description": "Local diagram history and isolated visual brainstorming for OMP",
+  "author": {
+    "name": "YarikMix"
+  },
+  "license": "MIT",
+  "repository": "https://github.com/YarikMix/omp-visual-companion"
+}
