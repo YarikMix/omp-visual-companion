@@ -39,8 +39,15 @@ describe("branch diagram history", () => {
     const diagrams = readDiagrams(mixedBranch);
     expect(diagrams.map(d => d.id)).toEqual(["m2:0", "m2:1", "m3:0"]);
     expect(diagrams.map(d => d.ordinal)).toEqual([1, 2, 3]);
-    expect(diagrams.map(d => d.title)).toEqual(["Architecture", "Deployment", "Diagram 3"]);
+    expect(diagrams.map(d => d.title)).toEqual(["Architecture", "Deployment", ""]);
     expect(readDiagrams([])).toEqual([]);
+  });
+
+  test("distinguishes missing titles from headings that match the old generated title", () => {
+    const diagrams = readDiagrams([answer("authored", `# Diagram 1\n${fence}`), answer("untitled", fence)]);
+    expect(diagrams.map(({ title, ordinal }) => ({ title, ordinal }))).toEqual([
+      { title: "Diagram 1", ordinal: 1 }, { title: "", ordinal: 2 },
+    ]);
   });
 
   test("reads only visible assistant text, not thoughts, user text or tool results", () => {
@@ -65,8 +72,8 @@ describe("branch diagram history", () => {
   test("extracts closed diagrams from task list items without checkbox offset drift", () => {
     const markdown = "- [ ] Overview\n  ```mermaid\n  flowchart TD\n  A --> B\n  ```\n- [x] Next\n  ```mermaid\n  flowchart LR\n  B --> C\n  ```";
     expect(readDiagrams([answer("tasks", markdown)])).toEqual([
-      { id: "tasks:0", source: "flowchart TD\nA --> B\n", title: "Diagram 1", ordinal: 1 },
-      { id: "tasks:1", source: "flowchart LR\nB --> C\n", title: "Diagram 2", ordinal: 2 },
+      { id: "tasks:0", source: "flowchart TD\nA --> B\n", title: "", ordinal: 1 },
+      { id: "tasks:1", source: "flowchart LR\nB --> C\n", title: "", ordinal: 2 },
     ]);
   });
 

@@ -80,7 +80,7 @@ export function readDiagrams(entries: readonly SessionEntry[]): Diagram[] {
           const source = closedSource(raw);
           if (source !== undefined) {
             const ordinal = diagrams.length + 1;
-            diagrams.push({ id: entry.id + ":" + blockIndex++, source, title: title || "Diagram " + ordinal, ordinal });
+            diagrams.push({ id: entry.id + ":" + blockIndex++, source, title: title || "", ordinal });
           }
         } else if (token.type === "blockquote" && token.tokens) {
           scan(token.tokens, nestedSource(token.tokens, raw));

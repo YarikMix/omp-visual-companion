@@ -31,7 +31,7 @@ export async function diagramBundle(): Promise<BrowserBundle> {
 
 export async function withPreview(
   run: (page: Page) => Promise<void>,
-  options: { channel?: Channel; bundle?: BrowserBundle; onSelection?: (selection: Selection) => void; url?: string } = {},
+  options: { channel?: Channel; bundle?: BrowserBundle; onSelection?: (selection: Selection) => void; url?: string; locale?: string; colorScheme?: "dark" | "light" } = {},
 ): Promise<void> {
   const channel = options.channel ?? "diagrams";
   let session: Session | undefined;
@@ -42,7 +42,7 @@ export async function withPreview(
   let browser;
   try {
     browser = await chromium.launch({ headless: true });
-    const context = await browser.newContext({ serviceWorkers: "block", viewport: { width: 490, height: 800 } });
+    const context = await browser.newContext({ serviceWorkers: "block", viewport: { width: 490, height: 800 }, locale: options.locale ?? "en-US", colorScheme: options.colorScheme ?? "light" });
     const link = options.url ?? session!.url(channel);
     const address = new URL(link);
     if (address.protocol !== "http:" || address.hostname !== "127.0.0.1" || !address.port || address.username || address.password || address.search || address.pathname !== `/c/${channel}/`) throw new Error("Local preview URL required");

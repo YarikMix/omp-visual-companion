@@ -73,11 +73,34 @@ async function mount() {
   document.body.replaceChildren(...[...layout.body.childNodes].map(node => document.importNode(node, true)));
   await classicScript("purify.min.js");
   await classicScript("mermaid.min.js");
-  globalThis.mermaid.initialize({
-    startOnLoad: false, securityLevel: "strict", htmlLabels: false,
-    suppressErrorRendering: true,
-    secure: ["secure", "securityLevel", "startOnLoad", "htmlLabels", "themeCSS", "themeVariables", "flowchart", "maxTextSize", "maxEdges", "suppressErrorRendering"],
-  });
+  const russian = /^ru(?:-|$)/i.test(navigator.language);
+  const labels = russian ? {
+    controls: "Управление схемой", history: "История схем", navigation: "Навигация по схеме",
+    previous: "Предыдущая схема", next: "Следующая схема", fit: "Вписать схему",
+    zoomIn: "Увеличить", zoomOut: "Уменьшить", zoomLevel: "Масштаб", fitText: "Вписать",
+    canvas: "Холст схемы: стрелки — перенос, плюс и минус — масштаб, F — вписать",
+  } : {
+    controls: "Diagram controls", history: "Diagram history", navigation: "Diagram navigation",
+    previous: "Previous diagram", next: "Next diagram", fit: "Fit diagram",
+    zoomIn: "Zoom in", zoomOut: "Zoom out", zoomLevel: "Zoom level", fitText: "Fit",
+    canvas: "Diagram canvas, arrows to pan, plus and minus to zoom, F to fit",
+  };
+  document.documentElement.lang = russian ? "ru" : "en";
+  document.title = russian ? "Схемы — Visual Companion" : "Diagrams — Visual Companion";
+  for (const [selector, label] of [
+    ["header", labels.controls], ["#history", labels.history], ["nav", labels.navigation],
+    ["#previous", labels.previous], ["#next", labels.next], ["#fit", labels.fit],
+    ["#zoom-in", labels.zoomIn], ["#zoom-out", labels.zoomOut], ["#zoom-level", labels.zoomLevel],
+    ["#viewport", labels.canvas],
+  ]) {
+    const element = document.querySelector(selector);
+    element.setAttribute("aria-label", label);
+    element.title = label;
+  }
+  document.querySelector('label[for="history"]').textContent = labels.history;
+  document.querySelector("#fit").textContent = labels.fitText;
+  const themeQuery = matchMedia("(prefers-color-scheme: dark)");
+  let dark = themeQuery.matches;
   const select = document.querySelector("#history");
   const viewport = document.querySelector("#viewport");
   const drawing = document.querySelector("#drawing");
@@ -85,14 +108,17 @@ async function mount() {
   const latest = document.querySelector("#latest");
   const previous = document.querySelector("#previous");
   const next = document.querySelector("#next");
+  const zoomLevel = document.querySelector("#zoom-level");
   let state = { items: [], selectedId: null, unread: 0, zoom: 1, left: 0, top: 0 };
   let svgWidth = 1, svgHeight = 1, renderId = 0;
   let fitted = true;
   let pendingSource = null;
   let activeRender = Promise.resolve();
+  let renderQueue = Promise.resolve();
 
   function transform() {
     drawing.style.transform = `translate(${state.left}px, ${state.top}px) scale(${state.zoom})`;
+    zoomLevel.textContent = `${Math.round(state.zoom * 100)}%`;
   }
   function fit() {
     if (!drawing.firstChild) return;
@@ -104,15 +130,26 @@ async function mount() {
   const render = createLatestRenderer(async source => {
     // Конфигурация источника не может ослабить локальную политику
     if (/%%\s*\{|^\s*---/m.test(source)) throw new Error("Source configuration is not supported");
-    const stage = document.createElement("div");
-    stage.className = "render-stage"; stage.inert = true; stage.setAttribute("aria-hidden", "true");
-    document.body.append(stage);
-    try {
-      const { svg } = await globalThis.mermaid.render(`diagram-${++renderId}`, source, stage);
-      return validatedSvg(svg);
-    } finally {
-      stage.remove();
-    }
+    const renderDark = dark;
+    const draw = async () => {
+      // Инициализация и отрисовка одной темы не пересекаются с другой
+      globalThis.mermaid.initialize({
+        startOnLoad: false, securityLevel: "strict", htmlLabels: false,
+        suppressErrorRendering: true, theme: renderDark ? "dark" : "default",
+        secure: ["secure", "securityLevel", "startOnLoad", "htmlLabels", "theme", "themeCSS", "themeVariables", "flowchart", "maxTextSize", "maxEdges", "suppressErrorRendering"],
+      });
+      const stage = document.createElement("div");
+      stage.className = "render-stage"; stage.inert = true; stage.setAttribute("aria-hidden", "true");
+      document.body.append(stage);
+      try {
+        const { svg } = await globalThis.mermaid.render(`diagram-${++renderId}`, source, stage);
+        return validatedSvg(svg);
+      } finally {
+        stage.remove();
+      }
+    };
+    renderQueue = renderQueue.then(draw, draw);
+    return renderQueue;
   }, (svg, error) => {
     drawing.replaceChildren(); errorText.textContent = ""; errorText.hidden = !error;
     if (error) {
@@ -131,20 +168,31 @@ async function mount() {
   function controls() {
     select.replaceChildren(...state.items.map((item, index) => {
       const option = document.createElement("option"); option.value = item.id;
-      option.textContent = `${index + 1} / ${state.items.length} — ${item.title}`; return option;
+      let title = item.title;
+      if (!title) title = `${russian ? "Схема" : "Diagram"} ${item.ordinal}`;
+      option.textContent = `${index + 1} / ${state.items.length} — ${title}`; return option;
     }));
     select.value = state.selectedId ?? "";
     select.disabled = state.items.length === 0;
     const index = state.items.findIndex(item => item.id === state.selectedId);
     previous.disabled = index <= 0; next.disabled = index < 0 || index === state.items.length - 1;
     latest.hidden = state.unread === 0;
-    latest.textContent = `${state.unread} new diagram${state.unread === 1 ? "" : "s"}`;
+    if (russian) latest.textContent = `Новых схем: ${state.unread}`;
+    else latest.textContent = `${state.unread} new diagram${state.unread === 1 ? "" : "s"}`;
   }
   async function show() {
     controls();
     pendingSource = state.items.find(item => item.id === state.selectedId)?.source ?? null;
     await render(pendingSource);
   }
+  function applyTheme(value) {
+    dark = value;
+    document.documentElement.dataset.theme = dark ? "dark" : "light";
+    activeRender = show();
+  }
+  const themeChanged = event => applyTheme(event.matches);
+  themeQuery.addEventListener("change", themeChanged);
+  applyTheme(dark);
   function choose(id) {
     if (!state.items.some(item => item.id === id)) return;
     state.selectedId = id;
@@ -181,17 +229,24 @@ async function mount() {
   });
   let pointer = null;
   viewport.addEventListener("pointerdown", event => {
-    if (event.button !== 0) return;
+    if (event.button !== 0 || !event.isPrimary || pointer || !drawing.firstChild || event.target.closest("#error")) return;
     pointer = { id: event.pointerId, x: event.clientX, y: event.clientY };
     viewport.setPointerCapture(event.pointerId);
+    viewport.focus({ preventScroll: true });
   });
   viewport.addEventListener("pointermove", event => {
     if (!pointer || pointer.id !== event.pointerId) return;
     state.left += event.clientX - pointer.x; state.top += event.clientY - pointer.y;
     pointer.x = event.clientX; pointer.y = event.clientY; fitted = false; transform();
   });
-  viewport.addEventListener("lostpointercapture", () => { pointer = null; });
-  viewport.addEventListener("pointerup", event => { viewport.releasePointerCapture(event.pointerId); pointer = null; });
+  function endPan(event) {
+    if (!pointer || pointer.id !== event.pointerId) return;
+    pointer = null;
+    if (viewport.hasPointerCapture(event.pointerId)) viewport.releasePointerCapture(event.pointerId);
+  }
+  viewport.addEventListener("lostpointercapture", endPan);
+  viewport.addEventListener("pointercancel", endPan);
+  viewport.addEventListener("pointerup", endPan);
   const observer = new ResizeObserver(() => {
     if (fitted && state.selectedId === state.items.at(-1)?.id) fit();
   });
@@ -210,7 +265,7 @@ async function mount() {
     state = updateHistory(state, [], "restore");
     activeRender = show();
   });
-  window.addEventListener("pagehide", () => { stop(); observer.disconnect(); }, { once: true });
+  window.addEventListener("pagehide", () => { stop(); observer.disconnect(); themeQuery.removeEventListener("change", themeChanged); }, { once: true });
 }
 
 if (typeof document !== "undefined" && location.pathname.startsWith("/c/diagrams/")) {
