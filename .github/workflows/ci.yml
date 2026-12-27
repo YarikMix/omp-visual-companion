@@ -1,0 +1,26 @@
+name: Plugin acceptance
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  plugin:
+    runs-on: ubuntu-latest
+    env:
+      npm_config_registry: https://registry.npmjs.org
+      PUBLIC_NPM_CACHE_ARCHIVE: ${{ runner.temp }}/visual-public-cache.tar
+      OMP_BINARY: ${{ github.workspace }}/node_modules/.bin/omp
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+      - run: bun install --frozen-lockfile --ignore-scripts
+      - run: bun pm cache pack "$PUBLIC_NPM_CACHE_ARCHIVE"
+      - run: bunx --no-install playwright install --with-deps chromium --only-shell
+      - run: bun test tests/install.test.ts tests/integration.test.ts tests/public.test.ts tests/tools.test.ts tests/controller.test.ts
+      - run: bun run check:plugin
+      - run: bun test tests/server.test.ts tests/diagrams.browser.test.ts tests/sandbox.browser.test.ts tests/brainstorming.browser.test.ts

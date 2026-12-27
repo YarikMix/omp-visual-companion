@@ -22,13 +22,14 @@ async function loadAssets(): Promise<BrowserRegistry> {
       bundle.assets[id] = { body: await Bun.file(new URL("../web/" + id, import.meta.url)).bytes(), type };
     }
   }
-  for (const [bundle, id, specifier] of [
-    [diagrams, "mermaid.min.js", "mermaid/dist/mermaid.min.js"],
-    [diagrams, "purify.min.js", "dompurify/dist/purify.min.js"],
-    [brainstorming, "purify.es.mjs", "dompurify"],
-    [brainstorming, "quickjs-ffi-types.mjs", "@jitl/quickjs-ffi-types"],
+  // Standalone OMP разрешает явные файлы, но не все условные bare-экспорты
+  for (const [bundle, id, url] of [
+    [diagrams, "mermaid.min.js", new URL(import.meta.resolve("mermaid/dist/mermaid.min.js"))],
+    [diagrams, "purify.min.js", new URL(import.meta.resolve("dompurify/dist/purify.min.js"))],
+    [brainstorming, "purify.es.mjs", new URL("./purify.es.mjs", import.meta.resolve("dompurify/dist/purify.min.js"))],
+    [brainstorming, "quickjs-ffi-types.mjs", new URL("./dist/index.mjs", import.meta.resolve("@jitl/quickjs-ffi-types/package.json"))],
   ] as const) {
-    bundle.assets[id] = { body: await Bun.file(new URL(import.meta.resolve(specifier))).bytes(), type: "text/javascript" };
+    bundle.assets[id] = { body: await Bun.file(url).bytes(), type: "text/javascript" };
   }
   const core = new URL("./dist/", import.meta.resolve("quickjs-emscripten-core/package.json"));
   const wasm = new URL("./dist/", import.meta.resolve("@jitl/quickjs-wasmfile-release-sync/package.json"));

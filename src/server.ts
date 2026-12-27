@@ -4,7 +4,7 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 import type { ServerWebSocket } from "bun";
 import {
   ID, MAX_ASSET_BYTES, MAX_EVENT_BYTES, MAX_HTML_BYTES, readClientEvent,
-  type BrowserBundle, type Channel, type Selection, type Session, type SessionOptions,
+  type Channel, type Selection, type Session, type SessionOptions,
   type View, type ViewFrame,
 } from "./wire";
 
@@ -14,11 +14,11 @@ const CHANNELS: Channel[] = ["diagrams", "brainstorming"];
 interface Client { channel: Channel; readySequence: number | null }
 interface ChannelState {
   frame: ViewFrame;
-  assets: Record<string, Uint8Array>;
+  assets: Record<string, Uint8Array<ArrayBuffer>>;
   launch?: { token: string; expires: number };
   credentials: Set<string>;
   cookie: string;
-  bundle?: BrowserBundle;
+  bundle?: { entry: string; assets: Record<string, { body: Uint8Array<ArrayBuffer>; type: string }> };
 }
 
 function equalSecret(a: string, b: string): boolean {
@@ -58,7 +58,7 @@ export function createChannelServer(
   const states = {} as Record<Channel, ChannelState>;
   for (const channel of CHANNELS) {
     const source = options.browserAssets?.[channel];
-    let bundle: BrowserBundle | undefined;
+    let bundle: ChannelState["bundle"];
     if (source) {
       if (!ID.test(source.entry) || !Object.hasOwn(source.assets, source.entry)) throw new Error("Invalid browser entry ID");
       bundle = { entry: source.entry, assets: Object.create(null) };
@@ -229,7 +229,7 @@ export function createChannelServer(
     if (!active()) throw new Error("Session stopped");
     const state = states[view.channel];
     let next: ViewFrame["view"];
-    const assets: Record<string, Uint8Array> = Object.create(null);
+    const assets: ChannelState["assets"] = Object.create(null);
     let selectedChoices: string[] = [];
     if (view.channel === "diagrams") {
       next = { channel: view.channel, items: view.items.map(item => ({ ...item })) };
