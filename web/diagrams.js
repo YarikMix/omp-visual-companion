@@ -190,7 +190,9 @@ async function mount() {
   });
   viewport.addEventListener("lostpointercapture", () => { pointer = null; });
   viewport.addEventListener("pointerup", event => { viewport.releasePointerCapture(event.pointerId); pointer = null; });
-  const observer = new ResizeObserver(() => { if (fitted) fit(); });
+  const observer = new ResizeObserver(() => {
+    if (fitted && state.selectedId === state.items.at(-1)?.id) fit();
+  });
   observer.observe(viewport);
   const stop = subscribe("diagrams", async view => {
     const before = state.items.find(item => item.id === state.selectedId);

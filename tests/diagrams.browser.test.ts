@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { expect as browserExpect } from "@playwright/test";
+import { expect as browserExpect, type Page } from "@playwright/test";
 import { withPreview, previewSession, previewExternalRequests, diagramBundle } from "./browser";
 
 import type { BrowserView, ViewFrame, Selection } from "../src/wire";
@@ -60,6 +60,55 @@ test("full issue labels fit both narrow panels; keyboard zoom, fit and history r
   session.clear("diagrams");
   await browserExpect(history).toHaveValue("");
   await browserExpect(page.locator("#viewport svg")).toHaveCount(0);
+}), 20000);
+
+async function settleViewport(page: Page) {
+  await page.evaluate(async () => {
+    for (let index = 0; index < 2; index++) {
+      const frame = Promise.withResolvers<void>();
+      requestAnimationFrame(() => frame.resolve());
+      await frame.promise;
+    }
+  });
+}
+
+test("automatically fitted history stays fixed on new diagrams and resize without manual zoom", () => withPreview(async page => {
+  const session = previewSession(page);
+  const history = page.getByRole("combobox", { name: "Diagram history" });
+  const drawing = page.locator("#drawing");
+  const items = [item("old"), item("live", "flowchart TD\n A[Live]")];
+  session.publish({ channel: "diagrams", items });
+  await browserExpect(page.locator("#viewport svg")).toContainText("Live");
+  await history.selectOption("old");
+  await browserExpect(page.locator("#viewport svg")).toContainText("Repositories");
+  await settleViewport(page);
+  const initial = await drawing.getAttribute("style");
+
+  session.publish({ channel: "diagrams", items: [...items, item("new", "flowchart TD\n A[Newest]")] });
+  await browserExpect(page.getByRole("button", { name: "1 new diagram" })).toBeVisible();
+  await settleViewport(page);
+  const afterUpdate = await drawing.getAttribute("style");
+  await page.setViewportSize({ width: 245, height: 700 });
+  await settleViewport(page);
+  const afterResize = await drawing.getAttribute("style");
+  expect({ afterUpdate, afterResize }).toEqual({ afterUpdate: initial, afterResize: initial });
+
+  await page.getByRole("button", { name: "Fit diagram", exact: true }).click();
+  const explicitlyFitted = await drawing.getAttribute("style");
+  expect(explicitlyFitted).not.toBe(initial);
+  await page.setViewportSize({ width: 490, height: 800 });
+  await settleViewport(page);
+  expect(await drawing.getAttribute("style")).toBe(explicitlyFitted);
+
+  await page.getByRole("button", { name: "1 new diagram" }).click();
+  await browserExpect(history).toHaveValue("new");
+  await browserExpect(page.locator("#viewport svg")).toContainText("Newest");
+  await browserExpect.poll(() => session.ready("diagrams")).toBe(true);
+  await settleViewport(page);
+  const liveFit = await drawing.getAttribute("style");
+  await page.setViewportSize({ width: 245, height: 700 });
+  await settleViewport(page);
+  expect(await drawing.getAttribute("style")).not.toBe(liveFit);
 }), 20000);
 
 test("errors stay local, unsafe directives, external links and executable labels cannot act", () => withPreview(async page => {
