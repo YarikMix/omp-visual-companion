@@ -35,6 +35,9 @@ test("the public archive ships only runtime files, public references and pinned 
     const lock = await Bun.file(join(root, "bun.lock")).text();
     expect(lock).not.toMatch(/https?:\/\/(?!registry\.npmjs\.org\/)/);
     const metadata = await run([Bun.which("git")!, "log", "--format=%aN <%aE>%n%cN <%cE>"], root);
-    for (const identity of metadata.trim().split("\n")) expect(identity).toMatch(/^[^<>]+ <[A-Za-z0-9+_-]+@users\.noreply\.github\.com>$/);
+    for (const identity of metadata.trim().split("\n")) {
+      // Временный merge-коммит pull request подписывает сам GitHub
+      expect(identity).toMatch(/^(?:GitHub <noreply@github\.com>|[^<>]+ <[A-Za-z0-9+_-]+@users\.noreply\.github\.com>)$/);
+    }
   });
 });
