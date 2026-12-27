@@ -25,6 +25,7 @@ export interface SessionOptions {
   browserAssets?: Partial<Record<Channel, BrowserBundle>>;
   now?: () => number;
   onStop?: () => void;
+  onReady?: (channel: Channel) => void;
 }
 export interface Session {
   url(channel: Channel): string;

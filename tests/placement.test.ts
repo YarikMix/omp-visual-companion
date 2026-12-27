@@ -77,14 +77,28 @@ test("parallel same-channel requests create one pinned background pane", async (
   expect(r.calls.some(call => call.args.includes("--focus"))).toBe(false);
 });
 
-test("CLI success without a rendered client stays pending", async () => {
+test("CLI success without a rendered client stays loading", async () => {
   const r = runtime();
   let ready = false;
   const p = createPlacement(env, r.run, { ready: () => ready });
-  expect(await p.present("diagrams", diagram, false)).toBe("pending");
+  expect(await p.present("diagrams", diagram, false)).toBe("loading");
   ready = true;
   expect(await p.present("diagrams", diagram, false)).toBe("updated");
   expect(r.tabs).toHaveLength(1);
+});
+
+test("only the exact launch fragment is accepted while an owned tab bootstraps", async () => {
+  const r = runtime();
+  const run = async (file: string, args: string[]) => {
+    const result = await r.run(file, args);
+    if (args[2] === "create") r.tabs[0]!.url = diagram;
+    return result;
+  };
+  const p = createPlacement(env, run);
+  expect(await p.present("diagrams", diagram, false)).toBe("loading");
+  expect(await p.present("diagrams", diagram, false)).toBe("loading");
+  r.tabs[0]!.url = diagram.replace("launch-one", "foreign");
+  expect(await p.present("diagrams", diagram, false)).toBe("link");
 });
 
 test("second channel remains pending automatically and opens only explicitly", async () => {

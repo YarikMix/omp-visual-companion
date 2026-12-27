@@ -208,7 +208,7 @@ test("close during a pending presentation invalidates the old result without den
   const gate = Promise.withResolvers<void>(); h.pauseCreate(gate.promise);
   const pending = h.controller.show(h.ctx, { title: "Old", html: "Old" });
   await h.creating;
-  const auth = await authenticate(h.link("brainstorming"));
+  const auth = await authenticate(h.launch("brainstorming"));
   expect(await h.controller.close(h.ctx)).toEqual({ closed: true });
   gate.resolve(); await expect(pending).rejects.toThrow();
   expect((await snapshot(auth)).view).toEqual({ channel: "brainstorming", screen: null });
@@ -220,7 +220,7 @@ test("manual abort after publication revokes the pending screen and cannot leave
   const h = host(); await h.controller.lifecycle(h.ctx, "start");
   const gate = Promise.withResolvers<void>(); h.pauseCreate(gate.promise);
   const cancel = new AbortController(); const pending = h.controller.show(h.ctx, { title: "Old", html: "Old" }, cancel.signal);
-  await h.creating; const auth = await authenticate(h.link("brainstorming"));
+  await h.creating; const auth = await authenticate(h.launch("brainstorming"));
   cancel.abort(); gate.resolve(); await expect(pending).rejects.toThrow();
   expect((await snapshot(auth)).view).toEqual({ channel: "brainstorming", screen: null });
   expect(h.widgets.size).toBe(0);
