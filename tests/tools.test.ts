@@ -408,4 +408,3 @@ test("real OMP consent and lifecycle drive the production browser, QuickJS feedb
     expect(stderr).not.toContain("External fixture request forbidden");
   }
 }, 25000);
-
