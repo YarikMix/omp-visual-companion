@@ -1,0 +1,7 @@
+node_modules/
+.superpowers/
+docs/specs/
+docs/plans/
+.env
+.env.*
+.DS_Store
