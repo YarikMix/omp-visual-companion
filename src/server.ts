@@ -207,6 +207,7 @@ export function createChannelServer(
         if (event.type === "ready") {
           ws.data.readySequence = event.sequence;
           ws.send(JSON.stringify({ type: "ready", epoch, sequence: frame.sequence }));
+          options.onReady?.(ws.data.channel);
           return;
         }
         if (ws.data.readySequence !== frame.sequence || frame.view.channel !== "brainstorming" || frame.view.screen?.id !== event.screenId) {

@@ -236,6 +236,22 @@ test("channel snapshots, readiness and selected state survive reconnect without 
   expect(await session.healthy()).toBe(true);
 });
 
+test("ready observer sees only accepted current channel frames", async () => {
+  const accepted: Channel[] = [];
+  const session = await setup(() => {}, { onReady: channel => { expect(session.ready(channel)).toBe(true); accepted.push(channel); } });
+  const c = await connect(await exchange(session, "diagrams"));
+  const old = await c.next();
+  session.publish({ channel: "diagrams", items: [] });
+  const frame = await c.next();
+  for (const event of [{ type: "ready", epoch: old.epoch, sequence: old.sequence }, { type: "ready", epoch: "foreign", sequence: frame.sequence }]) {
+    c.ws.send(JSON.stringify(event)); expect((await c.next()).type).toBe("error");
+  }
+  expect(accepted).toEqual([]);
+  c.ws.send(JSON.stringify({ type: "ready", epoch: frame.epoch, sequence: frame.sequence }));
+  expect((await c.next()).type).toBe("ready");
+  expect(accepted).toEqual(["diagrams"]);
+});
+
 test("stale screen events and malformed input never reach the consumer", async () => {
   const selected: Selection[] = [];
   const session = await setup(s => selected.push(s));

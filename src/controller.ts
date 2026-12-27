@@ -37,6 +37,7 @@ class Owner {
   last?: { key: string; screenId: string };
   published?: Diagram[];
   queue: Promise<unknown> = Promise.resolve();
+  waiting = new Map<Channel, { generation: number; session: Session; timer?: Timer }>();
   placement;
 
   constructor(ctx: ExtensionContext, readonly mode: SessionMode, private readonly options: ControllerOptions, private readonly env: Environment) {
@@ -59,12 +60,21 @@ class Owner {
     this.reset = resetId(entries);
   }
 
+  cancelWaiting(channel?: Channel): void {
+    for (const [key, wait] of this.waiting) {
+      if (channel && key !== channel) continue;
+      clearTimeout(wait.timer);
+      this.waiting.delete(key);
+    }
+  }
+
   clearWidgets(): void {
     this.ctx.ui.setWidget("visual-companion-diagrams", undefined);
     this.ctx.ui.setWidget("visual-companion-brainstorming", undefined);
   }
 
   resetPreview(preservePlacement = false): void {
+    this.cancelWaiting();
     this.consent.revoke();
     this.consent = new Consent();
     this.screens.clear();
@@ -169,6 +179,13 @@ export function createController(getMode: (ctx: ExtensionContext) => SessionMode
     let created: Session | undefined;
     const session = await startSession(state.key + ":" + generation, event => { if (active === state) state.screens.accept(event); }, {
       browserAssets: assets, now: options.now,
+      onReady(channel) {
+        const wait = state.waiting.get(channel);
+        if (!created || !wait || wait.session !== created || state.session !== created ||
+            !valid(state, wait.generation, state.ctx) || !created.ready(channel)) return;
+        state.cancelWaiting(channel);
+        state.ctx.ui.setWidget("visual-companion-" + channel, undefined);
+      },
       onStop() {
         if (!created || active !== state || state.session !== created) return;
         state.session = undefined;
@@ -189,11 +206,18 @@ export function createController(getMode: (ctx: ExtensionContext) => SessionMode
     check(state, generation, ctx, signal);
     const session = state.session!;
     const placement = state.placement;
-    const link = session.url(channel);
-    const lines = [channel === "diagrams" ? "Diagrams — local preview" : "Brainstorming — local preview", link];
-    if (target(env) === "ssh") lines.push(`Forward 127.0.0.1:${new URL(link).port} through SSH and open the same localhost address`);
-    if (ctx.hasUI) ctx.ui.setWidget("visual-companion-" + channel, lines);
-    const status = await placement.present(channel, link, explicit);
+    state.cancelWaiting(channel);
+    const kind = target(env);
+    const widget = "visual-companion-" + channel;
+    const showLink = () => {
+      const link = session.url(channel);
+      const lines = [channel === "diagrams" ? "Diagrams — local preview" : "Brainstorming — local preview", link];
+      if (kind === "ssh") lines.push(`Forward 127.0.0.1:${new URL(link).port} through SSH and open the same localhost address`);
+      if (ctx.hasUI) ctx.ui.setWidget(widget, lines);
+    };
+    if (kind === "orca") ctx.ui.setWidget(widget, undefined);
+    else showLink();
+    const status = await placement.present(channel, session.url(channel), explicit);
     check(state, generation, ctx, signal);
     if (state.session !== session || state.placement !== placement) throw new Error("Visual operation cancelled");
     if (status === "closed") {
@@ -205,9 +229,25 @@ export function createController(getMode: (ctx: ExtensionContext) => SessionMode
       }
       throw new Error("Panel closed");
     }
-    if (status === "opened" || status === "updated") ctx.ui.setWidget("visual-companion-" + channel, undefined);
+    if (status === "opened" || status === "updated") ctx.ui.setWidget(widget, undefined);
+    if (status === "link" && kind !== "orca") showLink();
     if (status === "pending" && channel === "diagrams" && !explicit) ctx.ui.notify("Diagrams saved — use /diagram to open without replacing the current view", "info");
-    return status;
+    if (kind === "orca" && (status === "loading" || status === "link") && !session.ready(channel)) {
+      const wait: { generation: number; session: Session; timer?: Timer } = { generation, session };
+      state.waiting.set(channel, wait);
+      if (status === "link") showLink();
+      else {
+        wait.timer = setTimeout(() => {
+          if (state.waiting.get(channel) !== wait || !valid(state, wait.generation, state.ctx) || state.session !== session || state.placement !== placement) return;
+          if (session.ready(channel)) {
+            state.cancelWaiting(channel);
+            state.ctx.ui.setWidget(widget, undefined);
+          } else if (state.waiting.get(channel) === wait) showLink();
+        }, 5000);
+        wait.timer.unref();
+      }
+    }
+    return status === "loading" ? "pending" : status;
   }
 
   return {
@@ -298,6 +338,7 @@ export function createController(getMode: (ctx: ExtensionContext) => SessionMode
           if (active !== state || state.generation !== generation || state.last?.screenId !== screenId) return;
           state.consent.revoke(); state.screens.clear(); state.last = undefined;
           state.placement.forget("brainstorming");
+          state.cancelWaiting("brainstorming");
           try { session.clear("brainstorming"); } catch { /* Истёкший listener уже отозвал экран */ }
           ctx.ui.setWidget("visual-companion-brainstorming", undefined);
         };
@@ -321,7 +362,10 @@ export function createController(getMode: (ctx: ExtensionContext) => SessionMode
     async close(ctx: ExtensionContext): Promise<{ closed: boolean }> {
       const state = owner(ctx);
       const closed = Boolean(state.last);
+      state.cancelWaiting("brainstorming");
       state.generation++;
+      const diagrams = state.waiting.get("diagrams");
+      if (diagrams) diagrams.generation = state.generation;
       state.queue = Promise.resolve();
       const denied = state.consent.denied;
       state.consent.revoke();
