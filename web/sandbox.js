@@ -34,7 +34,10 @@ function frameBridge(screenId, archived) {
           for (const child of node.querySelectorAll('[id]')) nodes.delete(child.id);
           node.textContent = operation.value;
           if (node.localName === 'textarea') node.value = operation.value;
-        } else if (operation.kind === 'toggle') node.classList.toggle(operation.value);
+        } else if (operation.kind === 'toggle') {
+          node.classList.toggle(operation.value);
+          if (operation.value === 'selected' && node.hasAttribute('data-choice') && (!node.matches('input,select,textarea,a[href]') || node.hasAttribute('aria-pressed'))) node.setAttribute('aria-pressed', String(node.classList.contains('selected')));
+        }
       }
     };
     port.start();
@@ -46,6 +49,10 @@ function frameBridge(screenId, archived) {
     if (event.target.closest?.('a')) event.preventDefault();
     if (!port || frozen) return;
     const target = event.target;
+    if (eventName === 'keydown' && target.closest('[data-choice]') && !target.closest('button,input,select,textarea,a[href]') && (event.key === 'Enter' || event.key === ' ')) {
+      if (event.defaultPrevented || event.repeat || event.altKey || event.ctrlKey || event.metaKey) return;
+      if (event.key === ' ') event.preventDefault();
+    }
     if (!nodes.has(target.id)) return;
     if (++pending > 64) { freeze(); port.postMessage({ type: 'error', screenId, error: 'Input event queue limit' }); return; }
     const path = [];
@@ -67,13 +74,18 @@ export function mountScreen(container, screen, emit) {
   return mount(container, screen, emit);
 }
 
+// Отмена доступна до завершения асинхронной инициализации экрана
+export function disposeScreen(container) {
+  active.get(container)?.dispose();
+}
+
 // Архив восстанавливает только очищенные данные, без Worker, скриптов и событий
 export function mountSnapshot(container, snapshot) {
   return mount(container, { id: 'archive', title: 'Archived preview', html: snapshot.markup, assets: {} }, undefined, snapshot);
 }
 
 async function mount(container, screen, emit, saved) {
-  active.get(container)?.dispose();
+  disposeScreen(container);
   const wrapper = document.createElement('section');
   const iframe = document.createElement('iframe');
   iframe.title = typeof screen.title === 'string' ? screen.title : 'Interactive preview';
@@ -191,7 +203,10 @@ async function mount(container, screen, emit, saved) {
           if (Object.hasOwn(prepared.values, node.id)) prepared.values[node.id] = node.value;
           const select = node.closest('select');
           if (select && select !== node) prepared.values[select.id] = select.value;
-        } else node.classList.toggle(operation.value);
+        } else {
+          node.classList.toggle(operation.value);
+          if (operation.value === 'selected' && node.hasAttribute('data-choice') && (!node.matches('input,select,textarea,a[href]') || node.hasAttribute('aria-pressed'))) node.setAttribute('aria-pressed', String(node.classList.contains('selected')));
+        }
       }
     }
   }
