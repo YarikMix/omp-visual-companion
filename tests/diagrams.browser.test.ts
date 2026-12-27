@@ -204,12 +204,14 @@ test("dragging labels and canvas never selects; termination and errors keep nati
   const viewport = page.locator("#viewport");
   await browserExpect(viewport.locator("svg")).toBeVisible();
   await page.locator("#zoom-out").click();
-  for (const target of [viewport.locator("text").first(), viewport]) {
+  for (const target of [viewport.locator("text").filter({ hasText: "Drag this label" }), viewport]) {
     const box = (await target.boundingBox())!;
     const x = box.x + Math.min(12, box.width / 2), y = box.y + Math.min(12, box.height / 2);
     const before = await drawingPosition(page);
     await page.mouse.move(x, y); await page.mouse.down();
-    await viewport.evaluate(node => node.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 2, isPrimary: false, button: 0, bubbles: true })));
+    if (target === viewport) {
+      await viewport.evaluate(node => node.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 2, isPrimary: false, button: 0, bubbles: true })));
+    }
     await page.mouse.move(x + 45, y + 25, { steps: 5 });
     expect((await drawingPosition(page)).left).not.toBe(before.left);
     expect(await page.evaluate(() => getSelection()?.toString())).toBe("");
