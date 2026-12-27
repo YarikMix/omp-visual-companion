@@ -230,19 +230,22 @@ export function createController(getMode: (ctx: ExtensionContext) => SessionMode
       throw new Error("Panel closed");
     }
     if (status === "opened" || status === "updated") ctx.ui.setWidget(widget, undefined);
-    if (status === "link") showLink();
+    if (status === "link" && kind !== "orca") showLink();
     if (status === "pending" && channel === "diagrams" && !explicit) ctx.ui.notify("Diagrams saved — use /diagram to open without replacing the current view", "info");
-    if (status === "loading" && !session.ready(channel)) {
+    if (kind === "orca" && (status === "loading" || status === "link") && !session.ready(channel)) {
       const wait: { generation: number; session: Session; timer?: Timer } = { generation, session };
       state.waiting.set(channel, wait);
-      wait.timer = setTimeout(() => {
-        if (state.waiting.get(channel) !== wait || !valid(state, generation, state.ctx) || state.session !== session || state.placement !== placement) return;
-        if (session.ready(channel)) {
-          state.cancelWaiting(channel);
-          state.ctx.ui.setWidget(widget, undefined);
-        } else if (state.waiting.get(channel) === wait) showLink();
-      }, 5000);
-      wait.timer.unref();
+      if (status === "link") showLink();
+      else {
+        wait.timer = setTimeout(() => {
+          if (state.waiting.get(channel) !== wait || !valid(state, wait.generation, state.ctx) || state.session !== session || state.placement !== placement) return;
+          if (session.ready(channel)) {
+            state.cancelWaiting(channel);
+            state.ctx.ui.setWidget(widget, undefined);
+          } else if (state.waiting.get(channel) === wait) showLink();
+        }, 5000);
+        wait.timer.unref();
+      }
     }
     return status === "loading" ? "pending" : status;
   }
@@ -359,8 +362,10 @@ export function createController(getMode: (ctx: ExtensionContext) => SessionMode
     async close(ctx: ExtensionContext): Promise<{ closed: boolean }> {
       const state = owner(ctx);
       const closed = Boolean(state.last);
-      state.cancelWaiting();
+      state.cancelWaiting("brainstorming");
       state.generation++;
+      const diagrams = state.waiting.get("diagrams");
+      if (diagrams) diagrams.generation = state.generation;
       state.queue = Promise.resolve();
       const denied = state.consent.denied;
       state.consent.revoke();

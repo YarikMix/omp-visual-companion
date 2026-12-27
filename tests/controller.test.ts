@@ -35,13 +35,19 @@ export function host(options: { remote?: boolean; local?: boolean; ui?: boolean;
   let creates = 0;
   let pause: Promise<void> | undefined;
   const creating = Promise.withResolvers<void>();
+  const failing = Promise.withResolvers<void>();
+  let failurePause: Promise<void> | undefined;
   const tabs: { browserPageId: string; worktreeId: string; url: string }[] = [];
   const widgets = new Map<string, string[]>();
   const notices: string[] = [];
   const calls: string[][] = [];
   const run: Run = async (_file, args) => {
     calls.push(args);
-    if (options.cliFails) return { exitCode: 1, stdout: "", stderr: "Unavailable" };
+    if (options.cliFails) {
+      failing.resolve();
+      await failurePause;
+      return { exitCode: 1, stdout: "", stderr: "Unavailable" };
+    }
     let result: unknown;
     if (args[0] === "terminal") result = { terminals: [{ handle: "terminal-one", tabId: "tab-one", worktreeId: "workspace-one" }] };
     else if (args[2] === "list") result = { tabs };
@@ -76,6 +82,8 @@ export function host(options: { remote?: boolean; local?: boolean; ui?: boolean;
     setBranch(value: SessionEntry[]) { branch = value; },
     setSession(value: string) { id = value; },
     pauseCreate(value: Promise<void>) { pause = value; },
+    failing: failing.promise,
+    failCLI(pause?: Promise<void>) { options.cliFails = true; failurePause = pause; },
     onCleanup(cleanup: () => Promise<unknown>) { cleanups.push(cleanup); },
     add(entry: SessionEntry) { branch.push(entry); },
     launch(channel: string): string {
@@ -181,6 +189,42 @@ test("ready clears only its channel and close cancels the remaining fallback", a
   await h.controller.close(h.ctx); clock.fire();
   expect(h.widgets.size).toBe(0);
 });
+
+for (const beforeTimeout of [true, false]) {
+  test(`closing brainstorming preserves diagrams readiness ${beforeTimeout ? "before" : "after"} fallback`, async () => {
+    const clock = fallbackClock(); const h = host(); await h.controller.lifecycle(h.ctx, "start");
+    h.add(answer("m1")); await h.controller.reconcile(h.ctx);
+    const diagrams = await client(await authenticate(h.launch("diagrams"))); const frame = await diagrams.next();
+    await h.controller.show(h.ctx, { title: "Close only this", html: "Close only this" });
+    if (!beforeTimeout) clock.fire();
+    await h.controller.close(h.ctx);
+    if (beforeTimeout) clock.fire();
+    expect(h.widgets.has("visual-companion-diagrams")).toBe(true);
+    expect(h.widgets.has("visual-companion-brainstorming")).toBe(false);
+    await diagrams.ready(frame);
+    expect(h.widgets.has("visual-companion-diagrams")).toBe(false);
+  });
+}
+
+for (const early of [false, true]) {
+  test(`ready ${early ? "before" : "after"} CLI failure clears an updated Orca fallback`, async () => {
+    const h = host(); await h.controller.lifecycle(h.ctx, "start");
+    h.add(answer("m1")); await h.controller.reconcile(h.ctx);
+    const diagrams = await client(await authenticate(h.launch("diagrams")));
+    await diagrams.ready(await diagrams.next());
+    const gate = Promise.withResolvers<void>(); h.failCLI(gate.promise);
+    h.add(answer("m2")); const updating = h.controller.reconcile(h.ctx);
+    const frame = await diagrams.next(); await h.failing;
+    if (early) await diagrams.ready(frame);
+    gate.resolve(); await updating;
+    if (!early) {
+      expect(h.widgets.has("visual-companion-diagrams")).toBe(true);
+      await diagrams.ready(frame);
+    }
+    expect(h.widgets.has("visual-companion-diagrams")).toBe(false);
+    expect(h.notices.some(text => text.includes("/diagram"))).toBe(false);
+  });
+}
 
 test("CLI refusal keeps a real fallback without pretending the panel was deferred", async () => {
   const h = host({ cliFails: true }); await h.controller.lifecycle(h.ctx, "start");
