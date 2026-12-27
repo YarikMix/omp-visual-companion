@@ -1,0 +1,24 @@
+{
+  "name": "@yarikmix/omp-visual-companion",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Local diagram history and isolated visual brainstorming for OMP",
+  "license": "MIT",
+  "type": "module",
+  "engines": { "bun": ">=1.4.4" },
+  "files": ["src", ".omp-plugin", "LICENSE", "SOURCE.md"],
+  "omp": { "extensions": ["./src/extension.ts"] },
+  "dependencies": {
+    "@oh-my-pi/pi-tui": "19.8.14",
+    "dompurify": "3.5.2",
+    "marked": "18.4.4",
+    "mermaid": "11.17.2",
+    "parse5": "8.1.1",
+    "quickjs-emscripten": "0.32.0"
+  },
+  "devDependencies": {
+    "@oh-my-pi/pi-coding-agent": "19.8.14",
+    "@playwright/test": "1.66.1",
+    "@types/bun": "1.5.0"
+  }
+}
