@@ -6,10 +6,13 @@ import { formAnswers } from "@oh-my-pi/pi-coding-agent/tools/html-form/data";
 import companion, { sessionMode } from "../src/extension";
 import { CONSENT_FORMS } from "../src/consent";
 import { activeScreen, answer, authenticate, host, snapshot } from "./controller.test";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { expect as browserExpect } from "@playwright/test";
+import { readJsonl } from "@oh-my-pi/pi-utils";
+import { previewExternalRequests, withPreview } from "./browser";
 
 const showDetails = z.object({ screenId: z.string(), status: z.string() });
 
@@ -268,4 +271,141 @@ test("late message and ask notifications after shutdown are ignored rather than 
   await h.emit("tool_result", { type: "tool_result", toolCallId: "old", toolName: "ask", input: { html: CONSENT_FORMS.en.html }, isError: false, details: { answers: [] }, content: [] });
   expect(h.widgets.size).toBe(0); expect(h.confirms).toBe(0);
 });
+
+test("real OMP consent and lifecycle drive the production browser, QuickJS feedback and close", async () => {
+  const home = await mkdtemp(join(tmpdir(), "visual-companion-session-"));
+  await using homeCleanup = { [Symbol.asyncDispose]: () => rm(home, { recursive: true, force: true }) };
+  const script = join(home, "session.ts");
+  const moduleURL = (name: string) => JSON.stringify(import.meta.resolve(name));
+  await writeFile(script, `
+    import { createAgentSession, SessionManager, Settings } from ${moduleURL("@oh-my-pi/pi-coding-agent")};
+    import { createMockModel } from ${moduleURL("@oh-my-pi/pi-ai/providers/mock")};
+    import { runRpcMode } from ${moduleURL("@oh-my-pi/pi-coding-agent/modes/rpc/rpc-mode")};
+    import companion from ${JSON.stringify(new URL("../src/extension.ts", import.meta.url).href)};
+    const nativeFetch = globalThis.fetch;
+    globalThis.fetch = (input, init) => {
+      const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
+      if (url.protocol !== "http:" || url.hostname !== "127.0.0.1" || (!url.pathname.startsWith("/c/") && url.pathname !== "/health")) throw new Error("External fixture request forbidden");
+      return nativeFetch(input, init);
+    };
+    const model = createMockModel({ provider: "local", id: "visual-fixture", handler(context) {
+      const last = context.messages.at(-1);
+      const text = typeof last?.content === "string" ? last.content : last?.content.filter(block => block.type === "text").map(block => block.text).join("\\n");
+      const encoded = last?.role === "user" ? /FIXTURE:([A-Za-z0-9+/=]+)/.exec(text ?? "") : null;
+      const request = encoded ? JSON.parse(Buffer.from(encoded[1], "base64").toString()) : null;
+      const content = request?.name ? [{ type: "toolCall", name: request.name, arguments: request.args }] : ["Fixture complete"];
+      return { content };
+    } });
+    const created = await createAgentSession({
+      cwd: process.env.HOME, agentDir: process.env.PI_CODING_AGENT_DIR,
+      settings: Settings.isolated({ "advisor.enabled": false, "memory.backend": "off", "providers.cacheWarming": "off" }),
+      sessionManager: SessionManager.inMemory(process.env.HOME), model,
+      extensions: [api => companion(api, { env: {} })], disableExtensionDiscovery: true,
+      skills: [], rules: [], contextFiles: [], noContextFiles: true, promptTemplates: [], slashCommands: [],
+      enableMCP: false, enableLsp: false, enableIrc: false, skipPythonPreflight: true,
+      bindProcessState: false, cacheWarming: "off", autoTitle: false, hasUI: true,
+      toolNames: ["ask", "visual_show", "visual_events", "visual_close"], requireYieldTool: false,
+      systemPrompt: "Use only the local fixture operation", autoApprove: true,
+      disableModelFallback: true, disableServerSideFallback: true,
+    });
+    created.session.agent.streamFn = model.stream;
+    await runRpcMode(created.session, { setToolUIContext: created.setToolUIContext });
+  `);
+  const child = Bun.spawn([process.execPath, script], {
+    cwd: home, env: { HOME: home, XDG_CONFIG_HOME: join(home, "config"), XDG_CACHE_HOME: join(home, "cache"), PI_CODING_AGENT_DIR: join(home, "omp"), PATH: process.env.PATH },
+    stdin: "pipe", stdout: "pipe", stderr: "pipe", timeout: 20000,
+  });
+  const stderrPromise = new Response(child.stderr).text();
+  const frameSchema = z.object({ type: z.string() }).passthrough();
+  const executionSchema = z.object({ isError: z.boolean(), result: z.object({ details: z.unknown() }).passthrough() });
+  type Frame = { type: string } & Record<string, unknown>;
+  const frames: Frame[] = [];
+  const waiters = new Set<{ predicate: (frame: Frame) => boolean; resolve: (frame: Frame) => void; reject: (error: Error) => void; timer: Timer }>();
+  const send = (value: object) => { child.stdin.write(JSON.stringify(value) + "\n"); child.stdin.flush(); };
+  let approve = false;
+  const confirmations: Frame[] = [];
+  const reading = (async () => {
+    for await (const value of readJsonl<unknown>(child.stdout)) {
+      const frame = frameSchema.parse(value); frames.push(frame);
+      if (frame.type === "extension_ui_request" && frame.method === "confirm") {
+        confirmations.push(frame); send({ type: "extension_ui_response", id: frame.id, confirmed: approve });
+      }
+      if (frame.type === "extension_ui_request" && frame.method === "form") send({ type: "extension_ui_response", id: frame.id, data: { visual_companion: "yes" } });
+      for (const waiter of waiters) {
+        if (waiter.predicate(frame)) { clearTimeout(waiter.timer); waiters.delete(waiter); waiter.resolve(frame); }
+      }
+    }
+  })();
+  const waitFor = (predicate: (frame: Frame) => boolean) => {
+    const found = frames.find(predicate); if (found) return Promise.resolve(found);
+    const pending = Promise.withResolvers<Frame>();
+    // Deadline только ограничивает ошибку протокола — успешный тест ждёт реальное событие
+    const waiter = { predicate, resolve: pending.resolve, reject: pending.reject, timer: setTimeout(() => { waiters.delete(waiter); pending.reject(new Error("OMP RPC frame deadline exceeded")); }, 5000) };
+    waiters.add(waiter); return pending.promise;
+  };
+  void child.exited.then(async status => {
+    if (status === 0) return;
+    const error = new Error("Isolated OMP exited: " + await stderrPromise);
+    for (const waiter of waiters) { clearTimeout(waiter.timer); waiter.reject(error); }
+    waiters.clear();
+  });
+  let sequence = 0;
+  const command = async (type: string) => {
+    const id = "command-" + ++sequence; send({ type, id });
+    const response = await waitFor(frame => frame.type === "response" && frame.id === id);
+    expect(response.success).toBe(true); return response;
+  };
+  const call = async (name: string, args: Record<string, unknown> = {}) => {
+    const start = frames.length; const id = "prompt-" + ++sequence;
+    send({ type: "prompt", id, message: "FIXTURE:" + Buffer.from(JSON.stringify({ name, args })).toString("base64") });
+    await waitFor(frame => frame.type === "prompt_result" && frame.id === id);
+    const event = frames.slice(start).find(frame => frame.type === "tool_execution_end" && frame.toolName === name);
+    if (!event) throw new Error("Missing actual tool execution result");
+    const result = executionSchema.parse(event);
+    return { details: result.result.details, isError: result.isError };
+  };
+  const link = () => {
+    const widget = frames.findLast(frame => frame.type === "extension_ui_request" && frame.method === "setWidget" && frame.widgetKey === "visual-companion-brainstorming" && Array.isArray(frame.widgetLines));
+    if (!widget || !Array.isArray(widget.widgetLines)) throw new Error("Missing actual private widget");
+    const url = widget.widgetLines.find((line: unknown) => typeof line === "string" && line.startsWith("http://127.0.0.1:"));
+    if (typeof url !== "string") throw new Error("Missing actual local link"); return url;
+  };
+  try {
+    await waitFor(frame => frame.type === "ready");
+    const input = { title: "Runtime", html: `<output id="count">0</output><button id="act">Choose</button><script>let n=41;ui.text('count',n);ui.on('act','click',()=>{ui.text('count',++n);ui.choice('picked')});</script>` };
+    expect((await call("visual_show", input)).isError).toBe(true);
+    expect((await call("visual_show", input)).isError).toBe(true); expect(confirmations).toHaveLength(1);
+    await command("clear_context");
+    expect((await call("ask", { html: CONSENT_FORMS.en.html })).isError).toBe(false);
+    const shown = await call("visual_show", input); expect(shown.isError).toBe(false); expect(confirmations).toHaveLength(1);
+    const first = showDetails.parse(shown.details);
+    await withPreview(async page => {
+      page.setDefaultTimeout(3000);
+      const active = page.frameLocator("#live iframe");
+      await browserExpect(active.locator("#count")).toHaveText("41");
+      await active.locator("#act").click(); await browserExpect(active.locator("#count")).toHaveText("42");
+      await browserExpect.poll(async () => (await call("visual_events", { screenId: first.screenId })).details).toEqual({ event: { screenId: first.screenId, selectedChoices: ["picked"], choice: "picked" } });
+      expect(page.workers()).toHaveLength(1);
+      expect(new URL(page.url()).hash).toBe("");
+      await command("clear_context"); await browserExpect(page.locator("iframe")).toHaveCount(0);
+      expect((await call("visual_events", { screenId: first.screenId })).isError).toBe(true);
+      approve = true;
+      const replacement = await call("visual_show", input); expect(replacement.isError).toBe(false); expect(confirmations).toHaveLength(2);
+      await browserExpect(active.locator("#count")).toHaveText("41");
+      expect((await call("visual_close")).details).toEqual({ closed: true });
+      await browserExpect(page.locator("iframe")).toHaveCount(0);
+      await browserExpect.poll(() => page.workers().length).toBe(0);
+      expect((await call("visual_events", { screenId: showDetails.parse(replacement.details).screenId })).isError).toBe(true);
+      expect(previewExternalRequests(page)).toEqual([]);
+      const transcript = await command("get_messages");
+      expect(JSON.stringify(transcript)).not.toMatch(/http:\/\/127\.0\.0\.1|visual-companion-brainstorming|#[a-f0-9]{64}/);
+    }, { channel: "brainstorming", url: link() });
+  } finally {
+    for (const waiter of waiters) { clearTimeout(waiter.timer); waiter.reject(new Error("Fixture closed")); }
+    child.stdin.end();
+    await child.exited; await reading;
+    const stderr = await stderrPromise;
+    expect(stderr).not.toContain("External fixture request forbidden");
+  }
+}, 25000);
 

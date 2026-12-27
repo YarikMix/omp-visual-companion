@@ -31,17 +31,22 @@ export async function diagramBundle(): Promise<BrowserBundle> {
 
 export async function withPreview(
   run: (page: Page) => Promise<void>,
-  options: { channel?: Channel; bundle?: BrowserBundle; onSelection?: (selection: Selection) => void } = {},
+  options: { channel?: Channel; bundle?: BrowserBundle; onSelection?: (selection: Selection) => void; url?: string } = {},
 ): Promise<void> {
   const channel = options.channel ?? "diagrams";
-  const bundle = options.bundle ?? await diagramBundle();
-  const session = await startSession(crypto.randomUUID(), options.onSelection ?? (() => {}), { browserAssets: { [channel]: bundle } });
+  let session: Session | undefined;
+  if (!options.url) {
+    const bundle = options.bundle ?? await diagramBundle();
+    session = await startSession(crypto.randomUUID(), options.onSelection ?? (() => {}), { browserAssets: { [channel]: bundle } });
+  }
   let browser;
   try {
     browser = await chromium.launch({ headless: true });
     const context = await browser.newContext({ serviceWorkers: "block", viewport: { width: 490, height: 800 } });
-    const link = session.url(channel);
-    const origin = new URL(link).origin;
+    const link = options.url ?? session!.url(channel);
+    const address = new URL(link);
+    if (address.protocol !== "http:" || address.hostname !== "127.0.0.1" || !address.port || address.username || address.password || address.search || address.pathname !== `/c/${channel}/`) throw new Error("Local preview URL required");
+    const origin = address.origin;
     const external: string[] = [];
     await context.route("**/*", route => {
       if (new URL(route.request().url()).origin === origin) return route.continue();
@@ -49,11 +54,11 @@ export async function withPreview(
       return route.abort();
     });
     const page = await context.newPage();
-    sessions.set(page, session);
+    if (session) sessions.set(page, session);
     requests.set(page, external);
     await page.goto(link);
     await run(page);
   } finally {
-    try { await browser?.close(); } finally { await session.stop(); }
+    try { await browser?.close(); } finally { await session?.stop(); }
   }
 }

@@ -64,16 +64,21 @@ class Owner {
     this.ctx.ui.setWidget("visual-companion-brainstorming", undefined);
   }
 
-  invalidate(entries: SessionEntry[]): void {
-    this.generation++;
+  resetPreview(): void {
     this.consent.revoke();
     this.consent = new Consent();
     this.screens.clear();
     this.last = undefined;
+    this.published = undefined;
     this.clearWidgets();
     this.placement.forget("diagrams");
     this.placement.forget("brainstorming");
     this.placement = this.newPlacement();
+  }
+
+  invalidate(entries: SessionEntry[]): void {
+    this.generation++;
+    this.resetPreview();
     this.queue = Promise.resolve();
     this.read(entries);
     if (this.session) {
@@ -138,8 +143,8 @@ export function createController(getMode: (ctx: ExtensionContext) => SessionMode
     try { return owner(ctx) === state && state.generation === generation; } catch { return false; }
   }
 
-  function check(state: Owner, generation: number, ctx: ExtensionContext, signal?: AbortSignal): void {
-    if (!valid(state, generation, ctx, signal)) throw new Error("Visual operation cancelled");
+  function check(state: Owner, generation: number, ctx: ExtensionContext, signal?: AbortSignal, consent?: Consent): void {
+    if (!valid(state, generation, ctx, signal) || (consent && state.consent !== consent)) throw new Error("Visual operation cancelled");
   }
 
   function serialize<T>(state: Owner, generation: number, ctx: ExtensionContext, action: () => Promise<T>, signal?: AbortSignal): Promise<T> {
@@ -148,16 +153,16 @@ export function createController(getMode: (ctx: ExtensionContext) => SessionMode
     return result;
   }
 
-  async function listener(state: Owner, generation: number, ctx: ExtensionContext, signal?: AbortSignal): Promise<Session> {
+  async function listener(state: Owner, generation: number, ctx: ExtensionContext, signal?: AbortSignal, consent?: Consent): Promise<Session> {
     if (state.session && await state.session.healthy()) {
-      check(state, generation, ctx, signal);
+      check(state, generation, ctx, signal, consent);
       return state.session;
     }
-    check(state, generation, ctx, signal);
+    check(state, generation, ctx, signal, consent);
     const assets = await browserAssets();
-    check(state, generation, ctx, signal);
+    check(state, generation, ctx, signal, consent);
     await state.session?.stop();
-    check(state, generation, ctx, signal);
+    check(state, generation, ctx, signal, consent);
     state.placement.forget("diagrams");
     state.placement.forget("brainstorming");
     state.placement = state.newPlacement();
@@ -167,11 +172,11 @@ export function createController(getMode: (ctx: ExtensionContext) => SessionMode
       onStop() {
         if (!created || active !== state || state.session !== created) return;
         state.session = undefined;
-        state.invalidate(state.manager.getBranch());
+        state.resetPreview();
       },
     });
     created = session;
-    if (!valid(state, generation, ctx, signal)) { await session.stop(); throw new Error("Visual operation cancelled"); }
+    if (!valid(state, generation, ctx, signal) || (consent && state.consent !== consent)) { await session.stop(); throw new Error("Visual operation cancelled"); }
     state.session = session;
     state.last = undefined;
     state.screens.clear();
@@ -182,12 +187,15 @@ export function createController(getMode: (ctx: ExtensionContext) => SessionMode
 
   async function present(state: Owner, generation: number, ctx: ExtensionContext, channel: Channel, explicit: boolean, signal?: AbortSignal): Promise<ShowResult["status"]> {
     check(state, generation, ctx, signal);
-    const link = state.session!.url(channel);
+    const session = state.session!;
+    const placement = state.placement;
+    const link = session.url(channel);
     const lines = [channel === "diagrams" ? "Diagrams — local preview" : "Brainstorming — local preview", link];
     if (target(env) === "ssh") lines.push(`Forward 127.0.0.1:${new URL(link).port} through SSH and open the same localhost address`);
     if (ctx.hasUI) ctx.ui.setWidget("visual-companion-" + channel, lines);
-    const status = await state.placement.present(channel, link, explicit);
+    const status = await placement.present(channel, link, explicit);
     check(state, generation, ctx, signal);
+    if (state.session !== session || state.placement !== placement) throw new Error("Visual operation cancelled");
     if (status === "closed") {
       ctx.ui.setWidget("visual-companion-" + channel, undefined);
       if (channel === "diagrams") state.mode.muted = true;
@@ -273,9 +281,10 @@ export function createController(getMode: (ctx: ExtensionContext) => SessionMode
       const value = decode(input);
       await state.session?.healthy();
       check(state, generation, ctx, signal);
-      if (!await state.consent.authorize(ctx, () => valid(state, generation, ctx, signal), signal)) throw new Error("Visual consent required");
+      const consent = state.consent;
+      if (!await consent.authorize(ctx, () => valid(state, generation, ctx, signal), signal)) throw new Error("Visual consent required");
       return serialize(state, generation, ctx, async () => {
-        const session = await listener(state, generation, ctx, signal);
+        const session = await listener(state, generation, ctx, signal, consent);
         const first = !state.last;
         if (state.last?.key !== value.key) {
           const screen: Screen = { id: randomUUID(), title: value.title, html: value.html, assets: value.assets };

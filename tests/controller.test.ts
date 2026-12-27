@@ -285,3 +285,49 @@ test("a branch change at the first async boundary cannot authorize old HTML", as
   h.setBranch([answer("new2")]); await h.controller.lifecycle(h.ctx, "branch");
   await expect(pending).rejects.toThrow(); expect(h.confirms).toBe(0); expect(h.widgets.size).toBe(0);
 });
+
+test("the first HTML action at four hours rotates its listener and asks fresh consent without a preflight request", async () => {
+  let now = 0; const h = host({ local: true, now: () => now }); await h.controller.lifecycle(h.ctx, "start");
+  await h.controller.show(h.ctx, { title: "Before", html: "Before" });
+  const previous = await authenticate(h.link("brainstorming"));
+  now = 4 * 60 * 60 * 1000;
+  const shown = await h.controller.show(h.ctx, { title: "After", html: "After" });
+  const current = await authenticate(h.link("brainstorming"));
+  expect(current.config.epoch).not.toBe(previous.config.epoch);
+  expect(activeScreen(await snapshot(current))?.id).toBe(shown.screenId); expect(h.confirms).toBe(2);
+});
+
+test("the first manual diagram action at four hours restores the actual history without a preflight request", async () => {
+  let now = 0; const h = host({ local: true, now: () => now }); await h.controller.lifecycle(h.ctx, "start");
+  h.add(answer("m1")); await h.controller.reconcile(h.ctx);
+  const previous = await authenticate(h.link("diagrams"));
+  now = 4 * 60 * 60 * 1000; await h.controller.diagrams(h.ctx);
+  const current = await authenticate(h.link("diagrams"));
+  expect(current.config.epoch).not.toBe(previous.config.epoch);
+  expect(diagramItems(await snapshot(current)).map(item => item.id)).toEqual(["m1:0"]);
+});
+
+test("the first automatic diagram at four hours is shown exactly once rather than lost as seen", async () => {
+  let now = 0; const h = host({ now: () => now }); await h.controller.lifecycle(h.ctx, "start");
+  h.add(answer("m1")); await h.controller.reconcile(h.ctx);
+  const previous = await authenticate(h.link("diagrams"));
+  h.tabs.splice(0); now = 4 * 60 * 60 * 1000;
+  h.add(answer("m2")); await h.controller.reconcile(h.ctx);
+  expect(h.openCount).toBe(2);
+  const current = await authenticate(h.link("diagrams"));
+  expect(current.config.epoch).not.toBe(previous.config.epoch);
+  expect(diagramItems(await snapshot(current)).map(item => item.id)).toEqual(["m1:0", "m2:0"]);
+  await h.controller.reconcile(h.ctx); expect(h.openCount).toBe(2);
+});
+
+test("an idle presentation cannot revoke fresh consent when its old CLI reply arrives", async () => {
+  let now = 0; const h = host({ now: () => now }); await h.controller.lifecycle(h.ctx, "start");
+  const gate = Promise.withResolvers<void>(); h.pauseCreate(gate.promise);
+  const old = h.controller.show(h.ctx, { title: "Old", html: "Old" }); await h.creating;
+  const expired = await authenticate(h.link("brainstorming")); now = 4 * 60 * 60 * 1000;
+  await fetch(new URL("state", expired.base), { headers: { Cookie: expired.cookie } }).catch(() => {});
+  const next = h.controller.show(h.ctx, { title: "New", html: "New" }); gate.resolve();
+  await expect(old).rejects.toThrow(); const shown = await next;
+  const current = await authenticate(h.link("brainstorming"));
+  expect(activeScreen(await snapshot(current))?.id).toBe(shown.screenId); expect(h.confirms).toBe(2);
+});
