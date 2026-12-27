@@ -7,14 +7,17 @@
 </head>
 <body>
   <header aria-label="Diagram controls">
-    <label for="history">Diagram history</label>
-    <select id="history" aria-label="Diagram history" disabled></select>
-    <nav aria-label="Diagram navigation">
+    <div class="history-controls">
+      <label for="history">Diagram history</label>
+      <select id="history" aria-label="Diagram history" disabled></select>
       <button id="previous" aria-label="Previous diagram" disabled>←</button>
       <button id="next" aria-label="Next diagram" disabled>→</button>
-      <button id="fit" aria-label="Fit diagram">Fit</button>
+    </div>
+    <nav aria-label="Diagram navigation">
       <button id="zoom-out" aria-label="Zoom out">−</button>
+      <output id="zoom-level" aria-label="Zoom level">100%</output>
       <button id="zoom-in" aria-label="Zoom in">+</button>
+      <button id="fit" aria-label="Fit diagram">Fit</button>
     </nav>
     <button id="latest" hidden></button>
   </header>

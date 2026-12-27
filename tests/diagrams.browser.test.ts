@@ -13,7 +13,12 @@ interface Consumer {
   stop: Subscription | null;
 }
 declare global {
-  interface Window { consumer: Consumer; restored?: string[] }
+  interface Window {
+    consumer: Consumer;
+    restored?: string[];
+    releaseDiagram?: () => void;
+    mermaid: { render: (id: string, source: string, stage: Element) => Promise<{ svg: string }> };
+  }
 }
 const source = await Bun.file(new URL("./fixtures/24618.mmd", import.meta.url)).text();
 const item = (id: string, text = source) => ({ id, source: text, title: id, ordinal: 0 });
@@ -89,6 +94,157 @@ test("session termination clears diagram history and cancels transport retry", (
   await browserExpect(page.locator("#viewport svg")).toHaveCount(0);
   await page.clock.fastForward(2000);
   expect(reconnects).toBe(0);
+}), 20000);
+
+async function drawingPosition(page: Page) {
+  return page.locator("#drawing").evaluate(node => {
+    const matrix = new DOMMatrix(getComputedStyle(node).transform);
+    return { left: matrix.e, top: matrix.f, zoom: matrix.a };
+  });
+}
+
+async function expectZoom(page: Page) {
+  const position = await drawingPosition(page);
+  await browserExpect(page.locator("#zoom-level")).toHaveText(`${Math.round(position.zoom * 100)}%`);
+}
+
+for (const locale of ["ru-RU", "en-US"]) {
+  test(`${locale} controls, dark SVG and live theme preserve historical viewport`, () => withPreview(async page => {
+    const ru = locale === "ru-RU";
+    const session = previewSession(page);
+    const items = [
+      { ...item("m1:0", "flowchart TD\n A[Historical] --> B[Visible]"), title: "", ordinal: 1 },
+      { ...item("m2:0"), title: "User title ".repeat(30) },
+    ];
+    session.publish({ channel: "diagrams", items });
+    const history = page.getByRole("combobox", { name: ru ? "История схем" : "Diagram history", exact: true });
+    await browserExpect(page.locator("#viewport svg")).toBeVisible();
+    await browserExpect(page.locator("header")).toHaveCSS("background-color", "rgb(34, 40, 50)");
+    await browserExpect(history.locator("option").first()).toHaveText(ru ? "1 / 2 — Схема 1" : "1 / 2 — Diagram 1");
+    await browserExpect(history.locator("option").last()).toContainText("User title");
+    session.publish({ channel: "diagrams", items: [...items, { ...item("authored"), title: "Diagram 3", ordinal: 3 }] });
+    await browserExpect(history.locator("option").last()).toHaveText("3 / 3 — Diagram 3");
+    session.publish({ channel: "diagrams", items });
+    await browserExpect(history.locator("option")).toHaveCount(2);
+    for (const name of ru ? ["Предыдущая схема", "Следующая схема", "Увеличить", "Уменьшить", "Вписать схему"] : ["Previous diagram", "Next diagram", "Zoom in", "Zoom out", "Fit diagram"]) {
+      await browserExpect(page.getByRole("button", { name, exact: true })).toBeVisible();
+    }
+    for (const width of [245, 490]) {
+      await page.setViewportSize({ width, height: 800 });
+      await page.getByRole("button", { name: ru ? "Вписать схему" : "Fit diagram", exact: true }).click();
+      await expectZoom(page);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+      const controlsFit = await page.locator("header button, header select, #zoom-level").evaluateAll(nodes => nodes.every(node => {
+        const box = node.getBoundingClientRect();
+        return !box.width || (box.left >= 0 && box.right <= innerWidth && box.top >= 0);
+      }));
+      expect(controlsFit).toBe(true);
+    }
+    await history.selectOption("m1:0");
+    await browserExpect(page.locator("#viewport svg")).toContainText("Historical");
+    await page.locator("#zoom-in").click();
+    await page.locator("#viewport").focus(); await page.keyboard.press("ArrowRight");
+    await expectZoom(page);
+    const position = await drawingPosition(page);
+    const nodeFill = () => page.locator("#viewport svg .node rect").first().evaluate(node => getComputedStyle(node).fill);
+    const darkFill = await nodeFill();
+    session.publish({ channel: "diagrams", items: [...items, item("m3:0")] });
+    await browserExpect(page.locator("#latest")).toHaveText(ru ? "Новых схем: 1" : "1 new diagram");
+    await page.emulateMedia({ colorScheme: "light" });
+    await browserExpect(page.locator("header")).toHaveCSS("background-color", "rgb(255, 255, 255)");
+    await browserExpect.poll(nodeFill).not.toBe(darkFill);
+    expect(await history.inputValue()).toBe("m1:0");
+    expect(await drawingPosition(page)).toEqual(position);
+    await browserExpect(page.locator("#latest")).toHaveText(ru ? "Новых схем: 1" : "1 new diagram");
+    await page.emulateMedia({ colorScheme: "dark" });
+    await page.locator("#latest").click();
+    session.publish({ channel: "diagrams", items: [item("fresh", "flowchart LR\n A[Current theme] --> B[Latest response]")] });
+    await browserExpect(page.locator("#viewport svg")).toContainText("Latest response");
+    await browserExpect.poll(nodeFill).toBe(darkFill);
+    await expectZoom(page);
+    expect(previewExternalRequests(page)).toEqual([]);
+  }, { locale, colorScheme: "dark" }), 20000);
+}
+
+test("a delayed theme render cannot replace the current response or its palette", () => withPreview(async page => {
+  const session = previewSession(page);
+  session.publish({ channel: "diagrams", items: [item("initial", "flowchart TD\n A[Initial]")] });
+  await browserExpect(page.locator("#viewport svg")).toContainText("Initial");
+  const initialFill = await page.locator("#viewport svg .node rect").first().evaluate(node => getComputedStyle(node).fill);
+  await page.evaluate(() => {
+    const render = window.mermaid.render.bind(window.mermaid);
+    let delay = true;
+    window.mermaid.render = async (...args) => {
+      const result = await render(...args);
+      if (delay) {
+        delay = false;
+        const pending = Promise.withResolvers<void>();
+        window.releaseDiagram = pending.resolve;
+        await pending.promise;
+      }
+      return result;
+    };
+  });
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.waitForFunction(() => window.releaseDiagram);
+  session.publish({ channel: "diagrams", items: [item("current", "flowchart TD\n A[Current response]")] });
+  await browserExpect(page.locator("#history")).toHaveValue("current");
+  await page.emulateMedia({ colorScheme: "light" });
+  await browserExpect(page.locator("header")).toHaveCSS("background-color", "rgb(255, 255, 255)");
+  await page.evaluate(() => window.releaseDiagram!());
+  await browserExpect(page.locator("#viewport svg")).toContainText("Current response");
+  await browserExpect.poll(() => page.locator("#viewport svg .node rect").first().evaluate(node => getComputedStyle(node).fill)).toBe(initialFill);
+  await expectZoom(page);
+  expect(previewExternalRequests(page)).toEqual([]);
+}), 20000);
+
+test("dragging labels and canvas never selects; termination and errors keep native input available", () => withPreview(async page => {
+  const session = previewSession(page);
+  session.publish({ channel: "diagrams", items: [item("drag", "flowchart TD\n A[Drag this label] --> B[Other label]")] });
+  const viewport = page.locator("#viewport");
+  await browserExpect(viewport.locator("svg")).toBeVisible();
+  await page.locator("#zoom-out").click();
+  for (const target of [viewport.locator("text").filter({ hasText: "Drag this label" }), viewport]) {
+    const box = (await target.boundingBox())!;
+    const x = box.x + Math.min(12, box.width / 2), y = box.y + Math.min(12, box.height / 2);
+    const before = await drawingPosition(page);
+    await page.mouse.move(x, y); await page.mouse.down();
+    if (target === viewport) {
+      await viewport.evaluate(node => node.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 2, isPrimary: false, button: 0, bubbles: true })));
+    }
+    await page.mouse.move(x + 45, y + 25, { steps: 5 });
+    expect((await drawingPosition(page)).left).not.toBe(before.left);
+    expect(await page.evaluate(() => getSelection()?.toString())).toBe("");
+    await page.mouse.move(4, 4); await page.mouse.up();
+    const ended = await drawingPosition(page);
+    await page.mouse.move(100, 300);
+    expect(await drawingPosition(page)).toEqual(ended);
+    expect(await page.evaluate(() => getSelection()?.toString())).toBe("");
+  }
+  for (const event of ["pointercancel", "lostpointercapture"]) {
+    await page.mouse.move(10, 300); await page.mouse.down();
+    await viewport.evaluate((node, type) => node.dispatchEvent(new PointerEvent(type, { pointerId: 1 })), event);
+    const ended = await drawingPosition(page);
+    await page.mouse.move(70, 330); await page.mouse.up();
+    expect(await drawingPosition(page)).toEqual(ended);
+  }
+  expect(await viewport.evaluate(node => {
+    const event = new WheelEvent("wheel", { ctrlKey: true, cancelable: true, bubbles: true });
+    node.dispatchEvent(event); return event.defaultPrevented;
+  })).toBe(false);
+  expect(await viewport.evaluate(node => getComputedStyle(node).touchAction)).toBe("auto");
+  await viewport.focus(); const beforeKey = await drawingPosition(page); await page.keyboard.press("ArrowRight");
+  expect((await drawingPosition(page)).left).toBe(beforeKey.left + 28);
+  session.publish({ channel: "diagrams", items: [item("error", "not a diagram")] });
+  await browserExpect(page.getByRole("alert")).toContainText("not a diagram");
+  const error = page.getByRole("alert");
+  const box = (await error.boundingBox())!;
+  const errorPosition = await drawingPosition(page);
+  await page.mouse.move(box.x + 2, box.y + 8); await page.mouse.down();
+  await page.mouse.move(box.x + 170, box.y + 55, { steps: 8 }); await page.mouse.up();
+  expect(await page.evaluate(() => getSelection()?.toString())).not.toBe("");
+  expect(await error.evaluate(node => getComputedStyle(node).userSelect)).toBe("text");
+  expect(await drawingPosition(page)).toEqual(errorPosition);
 }), 20000);
 
 async function settleViewport(page: Page) {
