@@ -1,0 +1,18 @@
+* { box-sizing: border-box; }
+html, body { width: 100%; height: 100%; margin: 0; overflow: hidden; font: 14px system-ui, sans-serif; color: #18212b; background: #fafafa; }
+body { display: flex; flex-direction: column; }
+header { padding: 8px; display: grid; gap: 6px; flex: none; }
+label { font-weight: 600; }
+select { width: 100%; min-width: 0; }
+button, select { min-height: 32px; font: inherit; }
+nav { display: flex; flex-wrap: wrap; gap: 4px; }
+button { cursor: pointer; }
+button:disabled { cursor: default; }
+:focus-visible { outline: 2px solid #265dd5; outline-offset: -2px; }
+[hidden] { display: none !important; }
+#viewport { flex: 1; min-height: 0; overflow: hidden; position: relative; touch-action: none; cursor: grab; }
+#viewport:active { cursor: grabbing; }
+#drawing { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
+#drawing svg { display: block; overflow: visible; }
+.render-stage { position: fixed; left: -100000px; top: 0; visibility: hidden; pointer-events: none; }
+#error { position: absolute; inset: 8px; margin: 0; white-space: pre-wrap; overflow: auto; overflow-wrap: anywhere; color: #a31818; cursor: text; }
