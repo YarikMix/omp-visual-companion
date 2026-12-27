@@ -206,6 +206,35 @@ for (const beforeTimeout of [true, false]) {
   });
 }
 
+test("closing brainstorming during diagrams CLI creation preserves fallback and late ready", async () => {
+  const clock = fallbackClock(); const h = host(); await h.controller.lifecycle(h.ctx, "start");
+  const gate = Promise.withResolvers<void>(); h.pauseCreate(gate.promise);
+  h.add(answer("m1")); const pending = h.controller.reconcile(h.ctx); await h.creating;
+  const diagrams = await client(await authenticate(h.launch("diagrams"))); const frame = await diagrams.next();
+  await h.controller.close(h.ctx);
+  gate.resolve(); await pending;
+  expect(h.widgets.has("visual-companion-diagrams")).toBe(false);
+  clock.fire();
+  expect(h.widgets.has("visual-companion-diagrams")).toBe(true);
+  expect(h.widgets.has("visual-companion-brainstorming")).toBe(false);
+  await diagrams.ready(frame);
+  expect(h.widgets.has("visual-companion-diagrams")).toBe(false);
+  expect(h.notices.some(text => text.includes("unavailable"))).toBe(false);
+});
+
+test("closing brainstorming still cancels its in-flight HTML presentation", async () => {
+  const clock = fallbackClock(); const h = host(); await h.controller.lifecycle(h.ctx, "start");
+  const gate = Promise.withResolvers<void>(); h.pauseCreate(gate.promise);
+  const pending = h.controller.show(h.ctx, { title: "Old", html: "Old" }); await h.creating;
+  const brain = await authenticate(h.launch("brainstorming"));
+  await h.controller.close(h.ctx);
+  expect(activeScreen(await snapshot(brain))).toBeNull();
+  gate.resolve(); await expect(pending).rejects.toThrow("Visual operation cancelled");
+  clock.fire(); expect(h.widgets.size).toBe(0);
+  await h.controller.show(h.ctx, { title: "New", html: "New" });
+  expect(h.confirms).toBe(2);
+});
+
 for (const early of [false, true]) {
   test(`ready ${early ? "before" : "after"} CLI failure clears an updated Orca fallback`, async () => {
     const h = host(); await h.controller.lifecycle(h.ctx, "start");

@@ -17,6 +17,7 @@ declare global {
     consumer: Consumer;
     restored?: string[];
     releaseDiagram?: () => void;
+    releaseTheme?: () => void;
     mermaid: { render: (id: string, source: string, stage: Element) => Promise<{ svg: string }> };
   }
 }
@@ -195,6 +196,38 @@ test("a delayed theme render cannot replace the current response or its palette"
   await browserExpect(page.locator("#viewport svg")).toContainText("Current response");
   await browserExpect.poll(() => page.locator("#viewport svg .node rect").first().evaluate(node => getComputedStyle(node).fill)).toBe(initialFill);
   await expectZoom(page);
+  expect(previewExternalRequests(page)).toEqual([]);
+}), 20000);
+
+test("ready waits for the replacing theme render of the current frame", () => withPreview(async page => {
+  const session = previewSession(page);
+  session.publish({ channel: "diagrams", items: [item("initial", "flowchart TD\n A[Initial]")] });
+  await browserExpect(page.locator("#viewport svg")).toContainText("Initial");
+  await browserExpect.poll(() => session.ready("diagrams")).toBe(true);
+  await page.evaluate(() => {
+    const render = window.mermaid.render.bind(window.mermaid);
+    let calls = 0;
+    window.mermaid.render = async (...args) => {
+      const result = await render(...args);
+      const pending = Promise.withResolvers<void>();
+      if (++calls === 1) window.releaseDiagram = pending.resolve;
+      else window.releaseTheme = pending.resolve;
+      await pending.promise;
+      return result;
+    };
+  });
+  session.publish({ channel: "diagrams", items: [item("current", "flowchart TD\n A[Current response]")] });
+  await page.waitForFunction(() => window.releaseDiagram);
+  await page.emulateMedia({ colorScheme: "dark" });
+  await browserExpect(page.locator("header")).toHaveCSS("background-color", "rgb(34, 40, 50)");
+  await page.evaluate(() => window.releaseDiagram!());
+  await page.waitForFunction(() => window.releaseTheme);
+  await settleViewport(page);
+  expect(session.ready("diagrams")).toBe(false);
+  await browserExpect(page.locator("#viewport svg")).toContainText("Initial");
+  await page.evaluate(() => window.releaseTheme!());
+  await browserExpect(page.locator("#viewport svg")).toContainText("Current response");
+  await browserExpect.poll(() => session.ready("diagrams")).toBe(true);
   expect(previewExternalRequests(page)).toEqual([]);
 }), 20000);
 

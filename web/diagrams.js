@@ -256,10 +256,15 @@ async function mount() {
     state = updateHistory(state, view.items, view.selection);
     const after = state.items.find(item => item.id === state.selectedId);
     controls();
-    if (before?.id === after?.id && before?.source === after?.source) return activeRender;
-    fitted = true;
-    activeRender = show();
-    await activeRender;
+    if (before?.id !== after?.id || before?.source !== after?.source) {
+      fitted = true;
+      activeRender = show();
+    }
+    let pending;
+    do {
+      pending = activeRender;
+      await pending;
+    } while (pending !== activeRender);
   }, undefined, () => {
     observer.disconnect();
     state = updateHistory(state, [], "restore");

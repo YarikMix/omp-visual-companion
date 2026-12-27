@@ -202,8 +202,8 @@ export function createController(getMode: (ctx: ExtensionContext) => SessionMode
     return session;
   }
 
-  async function present(state: Owner, generation: number, ctx: ExtensionContext, channel: Channel, explicit: boolean, signal?: AbortSignal): Promise<ShowResult["status"]> {
-    check(state, generation, ctx, signal);
+  async function present(state: Owner, generation: number, ctx: ExtensionContext, channel: Channel, explicit: boolean, signal?: AbortSignal, consent?: Consent): Promise<ShowResult["status"]> {
+    check(state, generation, ctx, signal, consent);
     const session = state.session!;
     const placement = state.placement;
     state.cancelWaiting(channel);
@@ -218,7 +218,7 @@ export function createController(getMode: (ctx: ExtensionContext) => SessionMode
     if (kind === "orca") ctx.ui.setWidget(widget, undefined);
     else showLink();
     const status = await placement.present(channel, session.url(channel), explicit);
-    check(state, generation, ctx, signal);
+    check(state, generation, ctx, signal, consent);
     if (state.session !== session || state.placement !== placement) throw new Error("Visual operation cancelled");
     if (status === "closed") {
       ctx.ui.setWidget("visual-companion-" + channel, undefined);
@@ -345,7 +345,7 @@ export function createController(getMode: (ctx: ExtensionContext) => SessionMode
         signal?.addEventListener("abort", abort, { once: true });
         try {
           if (signal?.aborted) abort();
-          const status = await present(state, generation, ctx, "brainstorming", first, signal);
+          const status = await present(state, generation, ctx, "brainstorming", first, signal, consent);
           return { screenId, status };
         } finally { signal?.removeEventListener("abort", abort); }
       }, signal);
@@ -363,9 +363,6 @@ export function createController(getMode: (ctx: ExtensionContext) => SessionMode
       const state = owner(ctx);
       const closed = Boolean(state.last);
       state.cancelWaiting("brainstorming");
-      state.generation++;
-      const diagrams = state.waiting.get("diagrams");
-      if (diagrams) diagrams.generation = state.generation;
       state.queue = Promise.resolve();
       const denied = state.consent.denied;
       state.consent.revoke();
