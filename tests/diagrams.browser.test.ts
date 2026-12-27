@@ -267,7 +267,7 @@ test("dragging labels and canvas never selects; termination and errors keep nati
   })).toBe(false);
   expect(await viewport.evaluate(node => getComputedStyle(node).touchAction)).toBe("auto");
   await viewport.focus(); const beforeKey = await drawingPosition(page); await page.keyboard.press("ArrowRight");
-  expect((await drawingPosition(page)).left).toBe(beforeKey.left + 28);
+  expect((await drawingPosition(page)).left - beforeKey.left).toBeCloseTo(28, 2);
   session.publish({ channel: "diagrams", items: [item("error", "not a diagram")] });
   await browserExpect(page.getByRole("alert")).toContainText("not a diagram");
   const error = page.getByRole("alert");
