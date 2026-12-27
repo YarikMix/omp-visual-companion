@@ -170,7 +170,10 @@ export function createChannelServer(
       const app = /^app\/([A-Za-z0-9_.-]+)$/.exec(path);
       if (app && state.bundle && Object.hasOwn(state.bundle.assets, app[1]!)) {
         const asset = state.bundle.assets[app[1]!]!;
-        return reply(asset.body, 200, { "Content-Type": asset.type });
+        return reply(asset.body, 200, {
+          "Content-Type": asset.type,
+          "Content-Security-Policy": "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'",
+        });
       }
       const resource = /^assets\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)$/.exec(path);
       const view = state.frame.view;

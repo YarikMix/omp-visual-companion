@@ -1,6 +1,7 @@
 // Сценарии auth, server, lifecycle и ws-protocol адаптированы из YarikMix/omp-superpowers
 // MIT, Copyright (c) 2025 Jesse Vincent — см LICENSE
 import { afterEach, expect, test } from "bun:test";
+import { chromium } from "@playwright/test";
 import { startSession, type Session, type SessionOptions } from "../src/session";
 import type { Channel, Selection } from "../src/wire";
 
@@ -281,18 +282,100 @@ test("screen limits accept exact byte boundaries and reject traversal resource I
   expect(() => session.publish({ channel: "brainstorming", screen: { id: "screen-a", title: "A", html: "a", assets: { "../escape": new Uint8Array([1]) } } })).toThrow("ID");
 });
 
-test("binary, invalid JSON and oversized messages are rejected without stopping the listener", async () => {
+test("binary and invalid JSON close with their own protocol codes", async () => {
   const session = await setup();
   const auth = await exchange(session);
-  for (const payload of [new Uint8Array([1, 2]), "not json", "x".repeat(16385)]) {
+  for (const { payload, code } of [{ payload: new Uint8Array([1, 2]), code: 1003 }, { payload: "not json", code: 1007 }]) {
     const client = await connect(auth);
     await client.next();
     const closed = Promise.withResolvers<number>();
     client.ws.addEventListener("close", event => closed.resolve(event.code), { once: true });
     client.ws.send(payload);
-    expect([1003, 1007, 1009]).toContain(await closed.promise);
+    expect(await closed.promise).toBe(code);
     expect(await session.healthy()).toBe(true);
   }
-  const oversized = await fetch(auth.base + "exchange", { method: "POST", headers: { Origin: auth.origin }, body: "x".repeat(16385) });
-  expect(oversized.status).toBe(413);
 });
+
+test("valid selection at 16 KiB is accepted and one byte more closes for size", async () => {
+  const session = await setup();
+  const auth = await exchange(session);
+  session.publish({ channel: "brainstorming", screen: { id: "screen-a", title: "A", html: "a", assets: {} } });
+  const client = await connect(auth);
+  const frame = await client.next();
+  client.ws.send(JSON.stringify({ type: "ready", epoch: frame.epoch, sequence: frame.sequence }));
+  await client.next();
+  const event = {
+    ...selection(frame), selectedChoices: Array.from({ length: 16 }, (_, i) => i + ":" + "x".repeat(990)), choice: "",
+  };
+  event.choice = "x".repeat(16384 - Buffer.byteLength(JSON.stringify(event)));
+  const boundary = JSON.stringify(event);
+  expect(Buffer.byteLength(boundary)).toBe(16384);
+  client.ws.send(boundary);
+  expect((await client.next()).type).toBe("selection");
+
+  const oversized = JSON.stringify({ ...event, choice: event.choice + "x" });
+  expect(Buffer.byteLength(oversized)).toBe(16385);
+  const closed = Promise.withResolvers<number>();
+  client.ws.addEventListener("close", message => closed.resolve(message.code), { once: true });
+  client.ws.send(oversized);
+  expect(await Promise.race([
+    closed.promise.then(code => ({ type: "close", code })),
+    client.next().then(message => ({ type: "message", message: message.type })),
+  ])).toEqual({ type: "close", code: 1009 });
+  expect(await session.healthy()).toBe(true);
+  const response = await fetch(auth.base + "exchange", { method: "POST", headers: { Origin: auth.origin }, body: "x".repeat(16385) });
+  expect(response.status).toBe(413);
+});
+
+test("registered worker imports a module and executes WASM under its response CSP", async () => {
+  const encode = new TextEncoder();
+  const session = await setup(() => {}, { browserAssets: { brainstorming: {
+    entry: "main.js", assets: {
+      "main.js": { type: "text/javascript", body: encode.encode(`
+        const output = document.createElement('output');
+        document.body.append(output);
+        const worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
+        worker.onmessage = ({ data }) => { output.textContent = JSON.stringify(data); };
+        worker.onerror = () => { output.textContent = JSON.stringify({ error: 'Worker failed' }); };
+      `) },
+      "worker.js": { type: "text/javascript", body: encode.encode(`
+        try {
+          // Динамический импорт проверяет CSP уже запущенного worker, а не начального графа модулей
+          const { offset } = await import('./offset.js');
+          const { instance } = await WebAssembly.instantiateStreaming(fetch(new URL('./answer.wasm', import.meta.url)));
+          let evalBlocked = false;
+          try { new Function('return 1')(); } catch { evalBlocked = true; }
+          postMessage({ value: instance.exports.answer() + offset, evalBlocked });
+        } catch (error) { postMessage({ error: error.message }); }
+      `) },
+      "offset.js": { type: "text/javascript", body: encode.encode("export const offset = 1;") },
+      // Модуль экспортирует answer(): i32, возвращающий 42
+      "answer.wasm": { type: "application/wasm", body: new Uint8Array([
+        0, 97, 115, 109, 1, 0, 0, 0,
+        1, 5, 1, 96, 0, 1, 127,
+        3, 2, 1, 0,
+        7, 10, 1, 6, 97, 110, 115, 119, 101, 114, 0, 0,
+        10, 6, 1, 4, 0, 65, 42, 11,
+      ]) },
+    },
+  } } });
+  session.publish({ channel: "brainstorming", screen: { id: "screen-a", title: "A", html: "untrusted", assets: { "screen.js": encode.encode("throw Error('untrusted');") } } });
+  const auth = await exchange(session);
+  const resource = await fetch(auth.base + "assets/screen-a/screen.js", { headers: { Cookie: auth.cookie } });
+  expect(resource.headers.get("content-security-policy")).toBe("default-src 'none'; frame-ancestors 'none'; base-uri 'none'");
+  expect(resource.headers.get("content-type")).toBe("application/octet-stream");
+
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const context = await browser.newContext({ serviceWorkers: "block" });
+    await context.route("**/*", async route => {
+      if (new URL(route.request().url()).origin === auth.origin) await route.continue();
+      else await route.abort();
+    });
+    const page = await context.newPage();
+    page.setDefaultTimeout(3000);
+    await page.goto(session.url("brainstorming"));
+    await page.waitForFunction(() => document.querySelector("output")?.textContent);
+    expect(await page.locator("output").textContent()).toBe('{"value":43,"evalBlocked":true}');
+  } finally { await browser.close(); }
+}, 10000);
