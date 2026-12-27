@@ -16,6 +16,12 @@ declare global {
 
 const interactive = await Bun.file(new URL("./fixtures/interactive.html", import.meta.url)).text();
 const encoder = new TextEncoder();
+const pixelPng = new Uint8Array(Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jS1sAAAAASUVORK5CYII=", "base64"));
+function paddedPng(bytes: number): Uint8Array {
+  const png = new Uint8Array(bytes);
+  png.set(pixelPng);
+  return png;
+}
 async function sandboxBundle(): Promise<BrowserBundle> {
   const assets: BrowserBundle["assets"] = {};
   for (const id of ["sandbox.js", "markup.js", "runtime.worker.js"]) {
@@ -154,7 +160,7 @@ test("inert malformed markup, CSS, SVG, fonts, forms and VM browser probes canno
 
 test("only registered raster resources reach markup; external and SVG resource bytes stay inert", () => withSandbox(async page => {
   const session = previewSession(page);
-  const png = new Uint8Array(Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jS1sAAAAASUVORK5CYII=", "base64"));
+  const png = pixelPng;
   session.publish({ channel: "brainstorming", screen: { id: "resources", title: "Resources", html: "", assets: { pixel: png, vector: encoder.encode('<svg xmlns="http://www.w3.org/2000/svg"><image href="https://blocked.invalid/escape"/></svg>') } } });
   await show(page, '<img id="pixel" src="asset:pixel"><img id="vector" src="asset:vector"><img id="remote" src="https://blocked.invalid/escape">', "resources", { pixel: "assets/resources/pixel", vector: "assets/resources/vector", remote: "https://blocked.invalid/escape" });
   const frame = frameOf(page);
@@ -163,6 +169,76 @@ test("only registered raster resources reach markup; external and SVG resource b
   expect(await frame!.locator("#vector").getAttribute("src")).toBeNull();
   expect(await frame!.locator("#remote").getAttribute("src")).toBeNull();
   expect(previewExternalRequests(page)).toEqual([]);
+}), 20000);
+
+test("repeated raster references stop before oversized normalized markup reaches the iframe", () => withSandbox(async page => {
+  const session = previewSession(page);
+  const png = paddedPng(1024 * 1024);
+  // Уменьшенный случай: максимум около 22 МиБ вместо многогигабайтного документа
+  for (const kind of ["images", "css", "escaped"]) {
+    const count = kind === "escaped" ? 11 : 16;
+    let html = Array.from({ length: count }, (_, index) => kind === "css"
+      ? `<div id="image-${index}" style="background-image:url('asset:pixel')"></div>`
+      : `<img id="image-${index}" src="asset:pixel">`).join("");
+    if (kind === "escaped") html += '&'.repeat(500 * 1024);
+    session.publish({ channel: "brainstorming", screen: { id: kind, title: "Repeated raster", html, assets: { pixel: png } } });
+    await show(page, html, kind, { pixel: `assets/${kind}/pixel` });
+    const alert = page.getByRole("alert");
+    expect(await alert.count()).toBe(1);
+    expect(await alert.textContent()).toMatch(/expanded|normalized/i);
+    expect(await page.locator("iframe").count()).toBe(0);
+    expect(page.workers().length).toBe(0);
+    expect(await page.evaluate(() => window.selections)).toEqual([]);
+    await show(page);
+    await clickTwice(page);
+  }
+  expect(previewExternalRequests(page)).toEqual([]);
+}), 20000);
+
+test("a raster data URI larger than source HTML limit survives a real archived round trip", () => withSandbox(async page => {
+  const session = previewSession(page);
+  const html = '<img id="pixel" src="asset:pixel"><div id="background" style="background-image:url(asset:pixel)"></div>';
+  session.publish({ channel: "brainstorming", screen: { id: "large-raster", title: "Raster snapshot", html, assets: { pixel: paddedPng(1024 * 1024) } } });
+  await show(page, html, "large-raster", { pixel: "assets/large-raster/pixel" });
+  const frame = frameOf(page)!;
+  expect(await frame.locator("#pixel").evaluate(async image => { await (image as HTMLImageElement).decode(); return (image as HTMLImageElement).naturalWidth; })).toBe(1);
+  expect(await frame.locator("#background").evaluate(node => getComputedStyle(node).backgroundImage.startsWith('url("data:image/png;base64,'))).toBe(true);
+  const snapshot = await page.evaluate(() => window.handle.snapshot());
+  expect(snapshot.markup.length).toBeGreaterThan(1024 * 1024);
+  await page.evaluate(snapshot => window.archive(snapshot), snapshot);
+  const reason = await page.evaluate(() => document.querySelector('[role="alert"]')?.textContent ?? null);
+  expect(reason).toBeNull();
+  expect(await frameOf(page)!.locator("#pixel").evaluate(async image => { await (image as HTMLImageElement).decode(); return (image as HTMLImageElement).naturalWidth; })).toBe(1);
+  expect(await frameOf(page)!.locator("#background").evaluate(node => getComputedStyle(node).backgroundImage.startsWith('url("data:image/png;base64,'))).toBe(true);
+  expect(await page.evaluate(() => window.handle.snapshot())).toEqual(snapshot);
+  expect(page.workers().length).toBe(0);
+  expect(previewExternalRequests(page)).toEqual([]);
+  await show(page, 'x'.repeat(1024 * 1024 + 1));
+  expect(await page.getByRole("alert").textContent()).toMatch(/Markup size limit/);
+}), 20000);
+
+test("VM text operations archive the updated native control values, including edited textarea", () => withSandbox(async page => {
+  for (const edited of [false, true]) {
+    await show(page, `<textarea id="field">old</textarea><select id="select"><option id="option">old option</option></select>
+      <select id="empty"><option>old</option></select><button id="replace">Replace</button><script>
+      ui.on('replace', 'click', () => { ui.text('field', 'new'); ui.text('option', 'new option'); ui.text('empty', 'no options'); });
+    </script>`);
+    const frame = frameOf(page)!;
+    if (edited) {
+      await frame.locator("#field").fill("edited");
+      await browserExpect.poll(() => page.evaluate(() => window.handle.snapshot().values.field)).toBe("edited");
+    }
+    await frame.locator("#replace").click();
+    await browserExpect(frame.locator("#field")).toHaveValue("new");
+    const snapshot = await page.evaluate(() => window.handle.snapshot());
+    expect(snapshot.values).toEqual({ field: "new", select: "new option", empty: "" });
+    await page.evaluate(snapshot => window.archive(snapshot), snapshot);
+    const archive = frameOf(page)!;
+    expect(await archive.locator("#field").inputValue()).toBe("new");
+    expect(await archive.locator("#select").inputValue()).toBe("new option");
+    expect(await archive.locator("#empty").inputValue()).toBe("");
+    expect(await archive.locator("#field").isEnabled()).toBe(false);
+  }
 }), 20000);
 
 test("CPU, memory, VM and unknown API failures stop the screen and allow the next valid mount", () => withSandbox(async page => {

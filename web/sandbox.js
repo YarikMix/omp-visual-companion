@@ -1,4 +1,4 @@
-import { prepareMarkup } from './markup.js';
+import { prepareMarkup, serializeMarkup } from './markup.js';
 
 const active = new WeakMap();
 const EVENTS = new Set(['click', 'input', 'change', 'keydown']);
@@ -33,6 +33,7 @@ function frameBridge(screenId, archived) {
         if (operation.kind === 'text') {
           for (const child of node.querySelectorAll('[id]')) nodes.delete(child.id);
           node.textContent = operation.value;
+          if (node.localName === 'textarea') node.value = operation.value;
         } else if (operation.kind === 'toggle') node.classList.toggle(operation.value);
       }
     };
@@ -98,7 +99,9 @@ async function mount(container, screen, emit, saved) {
   const selected = new Set(saved?.selectedChoices ?? []);
   const handle = {
     snapshot() {
-      return { markup: prepared?.root.innerHTML ?? '', selectedChoices: [...selected], values: { ...prepared?.values } };
+      try {
+        return { markup: prepared ? serializeMarkup(prepared.root) : '', selectedChoices: [...selected], values: { ...prepared?.values } };
+      } catch (error) { fail(error.message); throw error; }
     },
     dispose() {
       if (disposed) return;
@@ -184,6 +187,10 @@ async function mount(container, screen, emit, saved) {
         if (operation.kind === 'text') {
           for (const child of node.querySelectorAll('[id]')) { prepared.nodes.delete(child.id); delete prepared.values[child.id]; }
           node.textContent = operation.value;
+          if (node.localName === 'textarea') node.value = operation.value;
+          if (Object.hasOwn(prepared.values, node.id)) prepared.values[node.id] = node.value;
+          const select = node.closest('select');
+          if (select && select !== node) prepared.values[select.id] = select.value;
         } else node.classList.toggle(operation.value);
       }
     }
@@ -218,7 +225,7 @@ async function mount(container, screen, emit, saved) {
       if (disposed || failed) return;
       iframe.contentWindow.postMessage({ type: 'connect', screenId: screen.id }, '*', [channel.port2]);
     };
-    iframe.srcdoc = `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${policy}"><meta name="referrer" content="no-referrer"></head><body><div>${prepared.root.innerHTML}</div><script nonce="${nonce}">(${frameBridge.toString()})(${JSON.stringify(screen.id)},${Boolean(saved)})</script></body></html>`;
+    iframe.srcdoc = `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${policy}"><meta name="referrer" content="no-referrer"></head><body><div>${serializeMarkup(prepared.root)}</div><script nonce="${nonce}">(${frameBridge.toString()})(${JSON.stringify(screen.id)},${Boolean(saved)})</script></body></html>`;
     armWatchdog(10000);
     wrapper.prepend(iframe);
     await frameReady.promise;

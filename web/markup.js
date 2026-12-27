@@ -3,22 +3,62 @@ import DOMPurify from './purify.es.mjs';
 const ID = /^[A-Za-z_][A-Za-z0-9_.:-]{0,127}$/;
 const RESOURCE_ID = /^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}$/;
 const EVENTS = new Set(['click', 'input', 'change', 'keydown']);
+const MAX_SOURCE_MARKUP_BYTES = 1024 * 1024;
+const MAX_NORMALIZED_MARKUP_BYTES = 16 * 1024 * 1024;
 const TAGS = 'div span p section article header footer main nav aside h1 h2 h3 h4 h5 h6 ul ol li dl dt dd pre code blockquote strong em b i u s small sub sup br hr button input textarea select option optgroup label fieldset legend output progress meter details summary table thead tbody tfoot tr th td caption colgroup col img figure figcaption a svg g path rect circle ellipse line polyline polygon text tspan'.split(' ');
 const ATTRS = 'id class title role tabindex style src alt width height type value checked disabled readonly multiple selected placeholder min max step maxlength rows cols for name open colspan rowspan scope viewBox d x y x1 x2 y1 y2 cx cy r rx ry points fill stroke stroke-width transform text-anchor data-choice data-multi'.split(' ');
 const PROPERTIES = new Set(('display position top right bottom left inset z-index box-sizing width height min-width max-width min-height max-height margin margin-top margin-right margin-bottom margin-left padding padding-top padding-right padding-bottom padding-left gap row-gap column-gap grid grid-template-columns grid-template-rows grid-column grid-row grid-auto-flow grid-auto-columns grid-auto-rows flex flex-direction flex-wrap flex-grow flex-shrink flex-basis align-items align-content align-self justify-content justify-items justify-self order overflow overflow-x overflow-y color background background-color background-image border border-width border-style border-color border-radius border-top border-right border-bottom border-left outline outline-offset box-shadow opacity font font-family font-size font-weight font-style line-height letter-spacing text-align text-decoration text-transform text-overflow white-space word-break overflow-wrap vertical-align list-style list-style-type cursor user-select pointer-events appearance accent-color object-fit object-position transform transform-origin transition transition-property transition-duration transition-timing-function animation animation-name animation-duration animation-delay animation-iteration-count animation-direction animation-fill-mode animation-play-state animation-timing-function fill stroke stroke-width').split(' '));
 const FUNCTIONS = new Set('rgb rgba hsl hsla oklch oklab lab lch calc min max clamp linear-gradient radial-gradient repeating-linear-gradient repeating-radial-gradient translate translatex translatey translate3d scale scalex scaley scale3d rotate rotatex rotatey rotatez skew skewx skewy matrix matrix3d cubic-bezier steps'.split(' '));
 
-function declarations(style, resources, archived = false) {
+function markupBytes(value, escaped = false) {
+  let bytes = 0;
+  for (let index = 0; index < value.length; index++) {
+    const code = value.charCodeAt(index);
+    if (escaped && (code === 34 || code === 160)) bytes += 6;
+    else if (escaped && code === 38) bytes += 5;
+    else if (escaped && (code === 60 || code === 62)) bytes += 4;
+    else if (code < 128) bytes++;
+    else if (code < 2048) bytes += 2;
+    else if (code >= 0xd800 && code <= 0xdbff && value.charCodeAt(index + 1) >= 0xdc00 && value.charCodeAt(index + 1) <= 0xdfff) { bytes += 4; index++; }
+    else bytes += 3;
+  }
+  return bytes;
+}
+
+export function serializeMarkup(root) {
+  // Считаем верхнюю границу экранированного UTF-8 до выделения строки innerHTML
+  let bytes = 0;
+  function reserve(size) {
+    bytes += size;
+    if (bytes > MAX_NORMALIZED_MARKUP_BYTES) throw new Error('Normalized markup size limit');
+  }
+  const pending = [root];
+  while (pending.length) {
+    const parent = pending.pop();
+    for (const node of parent.childNodes) {
+      if (node.nodeType === Node.ELEMENT_NODE) {
+        reserve(2 * node.localName.length + 5);
+        for (const attribute of node.attributes) reserve(attribute.name.length + 4 + markupBytes(attribute.value, true));
+        pending.push(node);
+      } else if (node.nodeType === Node.TEXT_NODE) reserve(markupBytes(node.textContent, parent.localName !== 'style'));
+      else if (node.nodeType === Node.COMMENT_NODE) reserve(markupBytes(node.textContent) + 7);
+    }
+  }
+  return root.innerHTML;
+}
+
+function declarations(style, resources, reserveResource, archived = false) {
   const clean = [];
   for (const property of style) {
     if (!PROPERTIES.has(property)) continue;
     let value = style.getPropertyValue(property);
-    if (value.length > 8192 || /[\\<>@\x00-\x1f]/.test(value)) continue;
+    if (value.length > (archived ? MAX_NORMALIZED_MARKUP_BYTES : 8192) || /[\\<>@\x00-\x1f]/.test(value)) continue;
     let invalidResource = false;
     value = value.replace(/url\(\s*(['"]?)([^)'"\s]+)\1\s*\)/gi, (_match, _quote, ref) => {
       if (archived && /^data:image\/(png|jpeg|gif|webp);base64,[A-Za-z0-9+/=]+$/.test(ref)) return `url("${ref}")`;
       const resource = resources.get(ref.replace(/^asset:/, ''));
       if (!ref.startsWith('asset:') || !resource?.startsWith('data:image/')) { invalidResource = true; return ''; }
+      reserveResource(resource);
       return `url("${resource}")`;
     });
     if (invalidResource) continue;
@@ -29,7 +69,7 @@ function declarations(style, resources, archived = false) {
   return clean.join(';');
 }
 
-function stylesheet(source, resources, archived) {
+function stylesheet(source, resources, reserveResource, archived) {
   // Конструируемая таблица не подключена к документу и не загружает @import
   const sheet = new CSSStyleSheet();
   sheet.replaceSync(source);
@@ -38,14 +78,14 @@ function stylesheet(source, resources, archived) {
     for (const rule of list) {
       if (rule.type === CSSRule.STYLE_RULE) {
         if (!/^[\w\s.#,:>+~*()[\]="'^$|%-]+$/.test(rule.selectorText)) continue;
-        const body = declarations(rule.style, resources, archived);
+        const body = declarations(rule.style, resources, reserveResource, archived);
         if (body) output.push(`${rule.selectorText}{${body}}`);
       } else if (rule.type === CSSRule.MEDIA_RULE) {
         if (/^[\w\s():.\/-]+$/.test(rule.conditionText)) output.push(`@media ${rule.conditionText}{${rules(rule.cssRules)}}`);
       } else if (rule.type === CSSRule.KEYFRAMES_RULE && /^[\w-]+$/.test(rule.name)) {
         const frames = [];
         for (const frame of rule.cssRules) {
-          if (/^[\d\s.,%a-z]+$/.test(frame.keyText)) frames.push(`${frame.keyText}{${declarations(frame.style, resources, archived)}}`);
+          if (/^[\d\s.,%a-z]+$/.test(frame.keyText)) frames.push(`${frame.keyText}{${declarations(frame.style, resources, reserveResource, archived)}}`);
         }
         output.push(`@keyframes ${rule.name}{${frames.join('')}}`);
       }
@@ -85,7 +125,15 @@ async function localResources(screen, references, signal) {
 }
 
 export async function prepareMarkup(screen, signal, archived = false) {
-  if (typeof screen.html !== 'string' || new TextEncoder().encode(screen.html).byteLength > 1024 * 1024) throw new Error('Markup size limit');
+  if (typeof screen.html !== 'string') throw new Error('Markup size limit');
+  const sourceBytes = markupBytes(screen.html);
+  if (sourceBytes > (archived ? MAX_NORMALIZED_MARKUP_BYTES : MAX_SOURCE_MARKUP_BYTES)) throw new Error('Markup size limit');
+  let expandedBytes = sourceBytes;
+  function reserveResource(resource) {
+    // Каждая ссылка расходует бюджет до копирования data URI в DOM или CSS
+    expandedBytes += resource.length;
+    if (expandedBytes > MAX_NORMALIZED_MARKUP_BYTES) throw new Error('Expanded markup size limit');
+  }
   // У этого документа нет browsing context, а содержимое template всегда инертно
   const document = window.document.implementation.createHTMLDocument('');
   const template = document.createElement('template');
@@ -127,13 +175,16 @@ export async function prepareMarkup(screen, signal, archived = false) {
       }
     }
     if (element.hasAttribute('style')) {
-      const value = declarations(element.style, resources, archived);
+      const value = declarations(element.style, resources, reserveResource, archived);
       if (value) element.setAttribute('style', value); else element.removeAttribute('style');
     }
     if (element.localName === 'img') {
       const ref = element.getAttribute('src') ?? '';
       let value;
-      if (ref.startsWith('asset:')) value = resources.get(ref.slice(6));
+      if (ref.startsWith('asset:')) {
+        value = resources.get(ref.slice(6));
+        if (value) reserveResource(value);
+      }
       // Снимки уже содержат проверенные растровые data URI, не SVG и не HTML
       else if (archived && /^data:image\/(png|jpeg|gif|webp);base64,[A-Za-z0-9+/=]+$/.test(ref)) value = ref;
       if (value) element.setAttribute('src', value); else element.removeAttribute('src');
@@ -165,7 +216,7 @@ export async function prepareMarkup(screen, signal, archived = false) {
     }
   }
   for (const handler of handlers) if (nodes.has(handler.id)) scripts.push(`ui.on(${JSON.stringify(handler.id)},${JSON.stringify(handler.event)},function(event){${handler.source}\n});`);
-  const css = sources.slice(0, sources.length - elements.length).map(source => stylesheet(source, resources, archived)).join('\n');
+  const css = sources.slice(0, sources.length - elements.length).map(source => stylesheet(source, resources, reserveResource, archived)).join('\n');
   if (css) { const style = document.createElement('style'); style.textContent = css; root.prepend(style); }
   const values = Object.create(null);
   for (const [id, element] of nodes) if (['input', 'select', 'textarea'].includes(element.localName)) values[id] = element.value;
