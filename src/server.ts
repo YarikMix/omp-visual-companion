@@ -278,8 +278,9 @@ export function createChannelServer(
     }
     for (const client of clients) client.close(1001, "Session stopped");
     clients.clear();
-    onStop();
     stopPromise = server.stop(true);
+    onStop();
+    options.onStop?.();
     return stopPromise;
   }
   touchTimer();

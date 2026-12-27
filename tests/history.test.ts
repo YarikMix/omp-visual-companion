@@ -2,6 +2,14 @@ import { describe, expect, test } from "bun:test";
 import type { SessionEntry } from "@oh-my-pi/pi-coding-agent/session/session-entries";
 import { readDiagrams } from "../src/history";
 import companion, { parseDiagramCommand, sessionMode } from "../src/extension";
+import * as z from "@oh-my-pi/omptype/zod";
+
+function register(handlers: Map<string, Function>, env: Record<string, string> = {}) {
+  companion({
+    on: (name: string, fn: Function) => handlers.set(name, fn),
+    zod: z, registerCommand() {}, registerTool() {}, getAllTools: () => [],
+  } as never, { env });
+}
 
 const fence = "```mermaid\nflowchart TD\n A --> B\n```";
 function answer(id: string, text: string, stopReason = "stop"): SessionEntry {
@@ -101,8 +109,8 @@ describe("diagram command modes", () => {
 
   test("initial factory resets session modes and ignores subagents", () => {
     const handlers = new Map<string, Function>();
-    companion({ on: (name: string, fn: Function) => handlers.set(name, fn) } as never);
-    const main = { agent: { kind: "main" }, sessionManager: { getSessionId: () => "a" } };
+    register(handlers);
+    const main = { agent: { kind: "main" }, ui: { setWidget() {} }, sessionManager: { getSessionId: () => "a", getLeafId: () => null, getBranch: () => [] } };
     const sub = { ...main, agent: { kind: "sub" } };
     handlers.get("session_start")!({}, main);
     const state = sessionMode(main as never)!;
@@ -120,26 +128,19 @@ describe("diagram command modes", () => {
   });
 
   test("starts SSH sessions in manual mode and keeps independent session choices", () => {
-    const previous = process.env.SSH_CONNECTION;
-    process.env.SSH_CONNECTION = "fixture";
-    try {
-      const handlers = new Map<string, Function>();
-      companion({ on: (name: string, fn: Function) => handlers.set(name, fn) } as never);
-      let id = "remote-a";
-      const ctx = { agent: { kind: "main" }, sessionManager: { getSessionId: () => id } };
-      handlers.get("session_start")!({}, ctx);
-      expect(sessionMode(ctx as never)?.mode).toBe("manual");
-      sessionMode(ctx as never)!.mode = "smart";
-      id = "remote-b";
-      handlers.get("session_switch")!({}, ctx);
-      expect(sessionMode(ctx as never)?.mode).toBe("manual");
-      id = "remote-a";
-      handlers.get("session_switch")!({}, ctx);
-      expect(sessionMode(ctx as never)?.mode).toBe("smart");
-      handlers.get("session_shutdown")!({}, ctx);
-    } finally {
-      if (previous === undefined) delete process.env.SSH_CONNECTION;
-      else process.env.SSH_CONNECTION = previous;
-    }
+    const handlers = new Map<string, Function>();
+    register(handlers, { SSH_CONNECTION: "fixture" });
+    let id = "remote-a";
+    const ctx = { agent: { kind: "main" }, ui: { setWidget() {} }, sessionManager: { getSessionId: () => id, getLeafId: () => null, getBranch: () => [] } };
+    handlers.get("session_start")!({}, ctx);
+    expect(sessionMode(ctx as never)?.mode).toBe("manual");
+    sessionMode(ctx as never)!.mode = "smart";
+    id = "remote-b";
+    handlers.get("session_switch")!({}, ctx);
+    expect(sessionMode(ctx as never)?.mode).toBe("manual");
+    id = "remote-a";
+    handlers.get("session_switch")!({}, ctx);
+    expect(sessionMode(ctx as never)?.mode).toBe("smart");
+    handlers.get("session_shutdown")!({}, ctx);
   });
 });
