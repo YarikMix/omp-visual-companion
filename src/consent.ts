@@ -15,7 +15,7 @@ export const CONSENT_FORMS = {
 
 type Form = typeof CONSENT_FORMS[keyof typeof CONSENT_FORMS];
 
-function consentHtml(input: ToolCallEvent["input"] | ToolResultEvent["input"]): string | undefined {
+function consentHtml(input: Record<string, unknown>): string | undefined {
   if (!Object.hasOwn(input, "html") || typeof input.html !== "string") return;
   for (const key of Object.keys(input)) {
     if (key !== "html" && (key !== "i" || typeof input.i !== "string")) return;
