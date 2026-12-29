@@ -7,9 +7,9 @@ export const CONSENT_FORMS = {
     html: '<form><p>Local-only previews, no external network access. Selections are feedback, not permission to implement.</p><fieldset><legend>Show local visual previews for this discussion?</legend><label><input type="radio" name="visual_companion" value="yes" required>Yes, show local previews</label><label><input type="radio" name="visual_companion" value="no" required>No, continue in chat</label></fieldset></form>',
   },
   ru: {
-    question: "Показывать локальные визуальные варианты в этом обсуждении?",
-    yes: "Да, показывать локально", no: "Нет, продолжить в чате",
-    html: '<form><p>Только локальный просмотр, без доступа к внешней сети. Выбор — обратная связь, а не разрешение на реализацию.</p><fieldset><legend>Показывать локальные визуальные варианты в этом обсуждении?</legend><label><input type="radio" name="visual_companion" value="yes" required>Да, показывать локально</label><label><input type="radio" name="visual_companion" value="no" required>Нет, продолжить в чате</label></fieldset></form>',
+    question: "Показать макеты интерфейса через Visual Companion?",
+    yes: "Да, открыть Visual Companion", no: "Нет, обсудим текстом в чате",
+    html: '<form><p>В Orca макеты откроются в соседней панели, а в обычном терминале появится ссылка для браузера</p><p>Макеты работают без доступа к внешней сети</p><p>Выбор варианта не запускает реализацию</p><fieldset><legend>Показать макеты интерфейса через Visual Companion?</legend><label><input type="radio" name="visual_companion" value="yes" required>Да, открыть Visual Companion</label><label><input type="radio" name="visual_companion" value="no" required>Нет, обсудим текстом в чате</label></fieldset></form>',
   },
 } as const;
 
