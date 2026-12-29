@@ -15,6 +15,14 @@ export const CONSENT_FORMS = {
 
 type Form = typeof CONSENT_FORMS[keyof typeof CONSENT_FORMS];
 
+function consentHtml(input: Record<string, unknown>): string | undefined {
+  if (!Object.hasOwn(input, "html") || typeof input.html !== "string") return;
+  for (const key of Object.keys(input)) {
+    if (key !== "html" && (key !== "i" || typeof input.i !== "string")) return;
+  }
+  return input.html;
+}
+
 export class Consent {
   private status: "unknown" | "granted" | "denied" = "unknown";
   private offer?: { id: string; parent?: string; form: Form };
@@ -23,8 +31,8 @@ export class Consent {
 
   observeCall(event: ToolCallEvent, builtin: boolean): void {
     if (!builtin || this.status !== "unknown" || this.abort.signal.aborted || event.toolName !== "ask") return;
-    if (Object.keys(event.input).length !== 1 || typeof event.input.html !== "string") return;
-    const form = Object.values(CONSENT_FORMS).find(form => event.input.html === form.html);
+    const html = consentHtml(event.input);
+    const form = Object.values(CONSENT_FORMS).find(form => html === form.html);
     if (!form || !event.toolCallId) return;
     if (this.offer || this.pending) { this.status = "denied"; this.offer = undefined; return; }
     this.offer = { id: event.toolCallId, parent: event.parentToolCallId, form };
@@ -36,7 +44,7 @@ export class Consent {
     this.offer = undefined;
     this.status = "denied";
     if (!builtin || this.abort.signal.aborted || event.isError || event.parentToolCallId !== offer.parent) return;
-    if (Object.keys(event.input).length !== 1 || event.input.html !== offer.form.html) return;
+    if (consentHtml(event.input) !== offer.form.html) return;
     const details = event.details;
     if (!details || typeof details !== "object" || !("answers" in details)) return;
     if ("timedOut" in details && details.timedOut !== false) return;
