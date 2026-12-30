@@ -24,6 +24,99 @@ export function answer(id: string, text = diagram, stopReason = "stop"): Session
     usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
   } } as SessionEntry;
 }
+test("compare identity includes ordered variants, titles, bytes and sorted assets", async () => {
+  const h = host({ local: true }); await h.controller.lifecycle(h.ctx, "start");
+  const input = { title: "Set", variants: [{ id: "a", title: "A", html: "same" }, { id: "b", title: "B", html: "same" }], assets: { z: "AQ==", a: "Ag==" } };
+  const [first, concurrent] = await Promise.all([h.controller.show(h.ctx, input), h.controller.show(h.ctx, input)]);
+  expect(concurrent.screenId).toBe(first!.screenId);
+  const auth = await authenticate(h.launch("brainstorming"));
+  const initial = await snapshot(auth);
+  const c = await client(auth); await c.next(); await c.ready(initial);
+  c.ws.send(JSON.stringify({ type: "selection", epoch: initial.epoch, sequence: initial.sequence, screenId: first!.screenId, selectedChoices: ["b"] }));
+  expect((await c.next()).type).toBe("selection");
+  expect(await h.controller.events(h.ctx, first!.screenId)).toEqual({ screenId: first!.screenId, selectedChoices: ["b"] });
+  expect(activeScreen(initial)).toMatchObject({ variants: input.variants });
+  expect(activeScreen(initial)).not.toHaveProperty("html");
+  expect(JSON.stringify(initial)).not.toContain("AQ==");
+  const repeated = await h.controller.show(h.ctx, { ...input, assets: { a: "Ag==", z: "AQ==" } });
+  expect(repeated.screenId).toBe(first!.screenId); expect((await snapshot(auth)).sequence).toBe(initial.sequence);
+  expect(await h.controller.events(h.ctx, repeated.screenId)).toEqual({ screenId: repeated.screenId, selectedChoices: ["b"] });
+  for (const value of [
+    { ...input, title: "Changed" },
+    { ...input, variants: [...input.variants].reverse() },
+    { ...input, variants: [input.variants[0]!, { ...input.variants[1]!, id: "c" }] },
+    { ...input, variants: [input.variants[0]!, { ...input.variants[1]!, title: "Changed" }] },
+    { ...input, variants: [input.variants[0]!, { ...input.variants[1]!, html: "different" }] },
+    { ...input, assets: { a: "Aw==", z: "AQ==" } },
+  ]) {
+    const baseline = await h.controller.show(h.ctx, input);
+    const shown = await h.controller.show(h.ctx, value);
+    expect(shown.screenId).not.toBe(baseline.screenId);
+    expect(await h.controller.events(h.ctx, shown.screenId)).toBeNull();
+    await expect(h.controller.events(h.ctx, baseline.screenId)).rejects.toThrow();
+  }
+  const before = await snapshot(auth);
+  await expect(h.controller.show(h.ctx, { ...input, variants: [{ ...input.variants[0]!, html: " " }, input.variants[1]!] })).rejects.toThrow();
+  expect((await snapshot(auth)).sequence).toBe(before.sequence); expect(h.confirms).toBe(1);
+  await h.controller.close(h.ctx); expect(activeScreen(await snapshot(auth))).toBeNull();
+});
+
+test("compare mode transitions replace the screen and clear selection feedback", async () => {
+  const h = host({ local: true }); await h.controller.lifecycle(h.ctx, "start");
+  const input = { title: "Set", variants: [{ id: "a", title: "A", html: "same" }, { id: "b", title: "B", html: "same" }] };
+  const compare = await h.controller.show(h.ctx, input);
+  const c = await client(await authenticate(h.launch("brainstorming")));
+  async function vote(screenId: string, id: string) {
+    const frame = await c.next(); await c.ready(frame);
+    c.ws.send(JSON.stringify({ type: "selection", epoch: frame.epoch, sequence: frame.sequence, screenId, selectedChoices: [id] }));
+    expect((await c.next()).type).toBe("selection");
+    expect(await h.controller.events(h.ctx, screenId)).toEqual({ screenId, selectedChoices: [id] });
+  }
+  await vote(compare.screenId, "b");
+  const single = await h.controller.show(h.ctx, { title: "Set", html: "same" });
+  expect(single.screenId).not.toBe(compare.screenId);
+  expect(await h.controller.events(h.ctx, single.screenId)).toBeNull();
+  await expect(h.controller.events(h.ctx, compare.screenId)).rejects.toThrow();
+  await vote(single.screenId, "single-choice");
+  const restored = await h.controller.show(h.ctx, input);
+  expect(restored.screenId).not.toBe(single.screenId);
+  expect(restored.screenId).not.toBe(compare.screenId);
+  expect(await h.controller.events(h.ctx, restored.screenId)).toBeNull();
+  await expect(h.controller.events(h.ctx, single.screenId)).rejects.toThrow();
+  expect(h.confirms).toBe(1);
+});
+
+test("comparison broadcasts vote and clear to loading viewers and close revokes their old screen", async () => {
+  const h = host({ local: true }); await h.controller.lifecycle(h.ctx, "start");
+  const input = { title: "Comparison lifecycle", variants: [{ id: "a", title: "A", html: "A" }, { id: "b", title: "B", html: "B" }] };
+  const shown = await h.controller.show(h.ctx, input);
+  const auth = await authenticate(h.launch("brainstorming"));
+  const readyViewer = await client(auth); const initial = await readyViewer.next(); await readyViewer.ready(initial);
+  const loadingViewer = await client(auth); const loading = await loadingViewer.next();
+  expect(activeScreen(loading)).toMatchObject({ id: shown.screenId, variants: input.variants });
+  expect(loading.selectedChoices).toEqual([]);
+  for (const selectedChoices of [["b"], []]) {
+    readyViewer.ws.send(JSON.stringify({ type: "selection", epoch: initial.epoch, sequence: initial.sequence, screenId: shown.screenId, selectedChoices }));
+    const expected = { type: "selection", screenId: shown.screenId, selectedChoices };
+    expect(await readyViewer.next()).toMatchObject(expected);
+    expect(await loadingViewer.next()).toMatchObject(expected);
+    expect(await h.controller.events(h.ctx, shown.screenId)).toEqual({ screenId: shown.screenId, selectedChoices });
+  }
+  expect((await loadingViewer.ready(loading)).type).toBe("ready");
+  expect((await snapshot(auth)).selectedChoices).toEqual([]);
+  await h.controller.close(h.ctx);
+  expect(activeScreen(await readyViewer.next())).toBeNull();
+  expect(activeScreen(await loadingViewer.next())).toBeNull();
+  await expect(h.controller.events(h.ctx, shown.screenId)).rejects.toThrow();
+  readyViewer.ws.send(JSON.stringify({ type: "selection", epoch: initial.epoch, sequence: initial.sequence, screenId: shown.screenId, selectedChoices: ["a"] }));
+  expect((await readyViewer.next()).type).toBe("error");
+  const next = await h.controller.show(h.ctx, input);
+  expect(next.screenId).not.toBe(shown.screenId);
+  expect(activeScreen(await readyViewer.next())?.id).toBe(next.screenId);
+  expect((await snapshot(auth)).selectedChoices).toEqual([]);
+  expect(await h.controller.events(h.ctx, next.screenId)).toBeNull();
+});
+
 const cleanups: (() => Promise<unknown>)[] = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0)) await cleanup(); });
 
@@ -120,7 +213,7 @@ async function client(auth: AuthenticatedPreview) {
     ws.send(JSON.stringify({ type: "ready", epoch: frame.epoch, sequence: frame.sequence }));
     return await next();
   };
-  return { next, ready };
+  return { next, ready, ws };
 }
 
 function fallbackClock() {
@@ -441,10 +534,14 @@ test("production registry serves the complete local worker/WASM graph through au
   const h = host({ local: true }); await h.controller.lifecycle(h.ctx, "start");
   await h.controller.show(h.ctx, { title: "Local", html: "<output id='x'></output><script>ui.text('x',42)</script>" });
   const auth = await authenticate(h.launch("brainstorming")); expect(auth.config.entry).toBe("app/brainstorming.js");
-  const ids = ["brainstorming.js", "brainstorming.html", "brainstorming.css", "channel.js", "sandbox.js", "markup.js", "runtime.worker.js", "purify.es.mjs", "module-ES6BEMUI.mjs", "chunk-V2S4ZYJR.mjs", "quickjs-ffi-types.mjs", "ffi.mjs", "emscripten-module.browser.mjs", "emscripten-module.wasm"];
+  const ids = ["brainstorming.js", "brainstorming.html", "brainstorming.css", "channel.js", "comparison.js", "sandbox.js", "markup.js", "runtime.worker.js", "purify.es.mjs", "module-ES6BEMUI.mjs", "chunk-V2S4ZYJR.mjs", "quickjs-ffi-types.mjs", "ffi.mjs", "emscripten-module.browser.mjs", "emscripten-module.wasm"];
   for (const id of ids) {
     const response = await fetch(new URL("app/" + id, auth.base), { headers: { Cookie: auth.cookie } });
     expect(response.status).toBe(200);
+    if (id === "comparison.js") {
+      expect(response.headers.get("Content-Type")).toContain("javascript");
+      expect(new Uint8Array(await response.arrayBuffer())).toEqual(await Bun.file(new URL("../web/comparison.js", import.meta.url)).bytes());
+    }
     if (id.endsWith(".wasm")) {
       expect(response.headers.get("Content-Type")).toBe("application/wasm");
       expect(WebAssembly.validate(await response.arrayBuffer())).toBe(true);

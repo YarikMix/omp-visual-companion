@@ -23,4 +23,4 @@ jobs:
       - run: bunx --no-install playwright install --with-deps chromium --only-shell
       - run: bun test tests/install.test.ts tests/integration.test.ts tests/public.test.ts tests/tools.test.ts tests/controller.test.ts
       - run: bun run check:plugin
-      - run: bun test tests/server.test.ts tests/diagrams.browser.test.ts tests/sandbox.browser.test.ts tests/brainstorming.browser.test.ts
+      - run: bun test tests/server.test.ts tests/diagrams.browser.test.ts tests/sandbox.browser.test.ts tests/brainstorming.browser.test.ts tests/comparison.browser.test.ts

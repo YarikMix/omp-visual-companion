@@ -11,6 +11,106 @@ function frameBridge(screenId, archived) {
   let port;
   let pending = 0;
   let frozen = archived;
+  let viewportFrame = 0;
+  let measurementPending = false;
+  let userScrollPending = false;
+  let expectedScroll = null;
+  let lastScrollTop = 0;
+  let baselineWidth = null;
+  let fitRightInset = 0;
+  let measuredFitWidth = null;
+  let userTime = 0;
+  let inputRange = 0;
+  let inputAt = -Infinity;
+  let scrollPointer = null;
+  function endIntent(event) {
+    if (event.type !== 'blur' && event.pointerId !== scrollPointer) return;
+    scrollPointer = null;
+    inputAt = -Infinity;
+  }
+  function intent(event) {
+    if (!event.isTrusted) return;
+    if (event.type === 'keydown') {
+      if (event.defaultPrevented || !['ArrowUp','ArrowDown','PageUp','PageDown','Home','End',' '].includes(event.key)) return;
+      if (event.target.closest?.('input,textarea,select,[contenteditable]')) return;
+      // Space активирует кнопку, остальные клавиши прокручивают документ даже при фокусе на ней
+      if (event.key === ' ' && event.target.closest?.('button')) return;
+    }
+    if (event.type === 'pointerdown') {
+      if (event.button !== 0 || event.clientX < document.documentElement.clientWidth || event.clientX >= innerWidth) return;
+      scrollPointer = event.pointerId;
+    }
+    const documentRoot = document.scrollingElement;
+    inputRange = documentRoot.scrollHeight - documentRoot.clientHeight;
+    inputAt = performance.now();
+    userTime = performance.timeOrigin + inputAt;
+  }
+  for (const type of ['wheel', 'touchmove', 'pointerdown', 'keydown']) addEventListener(type, intent, { passive: true });
+  for (const type of ['pointerup', 'pointercancel', 'blur']) addEventListener(type, endIntent);
+  function viewport() {
+    const documentRoot = document.scrollingElement;
+    const range = Math.max(0, documentRoot.scrollHeight - documentRoot.clientHeight);
+    if (baselineWidth !== null && Math.abs(documentRoot.clientWidth - baselineWidth) < 1) measuredFitWidth = Math.max(baselineWidth, root.getBoundingClientRect().left + scrollX + root.scrollWidth + fitRightInset);
+    const width = baselineWidth === null ? Math.max(documentRoot.clientWidth, documentRoot.scrollWidth) : measuredFitWidth ?? baselineWidth;
+    return { ratio: range ? Math.max(0, Math.min(1, documentRoot.scrollTop / range)) : 0, scrollable: range > 0, width, baselineWidth, needsBaseline: baselineWidth !== null && measuredFitWidth === null, userTime };
+  }
+  function measure(fromScroll = false) {
+    if (!port) return;
+    if (fromScroll !== true && fromScroll !== 'automatic') measurementPending = true;
+    if (fromScroll === true) userScrollPending = true;
+    if (viewportFrame) return;
+    viewportFrame = requestAnimationFrame(() => {
+      viewportFrame = 0;
+      measurementPending = false;
+      const userScroll = userScrollPending;
+      userScrollPending = false;
+      port?.postMessage({ type: 'viewport', screenId, ...viewport(), userScroll });
+    });
+  }
+  function scrolled() {
+    const top = document.scrollingElement.scrollTop;
+    const vertical = top !== lastScrollTop;
+    lastScrollTop = top;
+    // Подавляем только ожидаемую позицию, не следующий ручной scroll
+    if (expectedScroll !== null) {
+      const own = document.scrollingElement.scrollTop === expectedScroll;
+      expectedScroll = null;
+      if (own) return;
+    }
+    const documentRoot = document.scrollingElement;
+    const range = documentRoot.scrollHeight - documentRoot.clientHeight;
+    const user = vertical && (scrollPointer !== null || performance.now() - inputAt < 1000) && range === inputRange;
+    if (user && scrollPointer !== null) userTime = performance.timeOrigin + performance.now();
+    measure(user ? true : 'automatic');
+  }
+  function escape(event) {
+    if (event.key === 'Escape') port?.postMessage({ type: 'escape', screenId });
+  }
+  addEventListener('keydown', escape);
+  const observer = new ResizeObserver(measure);
+  observer.observe(root);
+  function contentChanged() {
+    measuredFitWidth = null; inputAt = -Infinity; scrollPointer = null; userScrollPending = false;
+    measure();
+  }
+  root.addEventListener('load', contentChanged, true);
+  addEventListener('resize', measure);
+  addEventListener('scroll', scrolled, { passive: true });
+  function disconnect() {
+    observer.disconnect();
+    cancelAnimationFrame(viewportFrame);
+    viewportFrame = 0;
+    root.removeEventListener('load', contentChanged, true);
+    removeEventListener('resize', measure);
+    removeEventListener('scroll', scrolled);
+    removeEventListener('keydown', escape);
+    for (const type of ['wheel', 'touchmove', 'pointerdown', 'keydown']) removeEventListener(type, intent);
+    for (const type of ['pointerup', 'pointercancel', 'blur']) removeEventListener(type, endIntent);
+    removeEventListener('message', connect);
+    port?.close();
+    port = undefined;
+  }
+  addEventListener('pagehide', disconnect, { once: true });
   function freeze() {
     frozen = true;
     root.inert = true;
@@ -24,6 +124,40 @@ function frameBridge(screenId, archived) {
     port.onmessage = event => {
       const message = event.data;
       if (message?.screenId !== screenId) return;
+      if (message.type === 'dispose') { freeze(); disconnect(); return; }
+      if (message.type === 'measure') {
+        measuredFitWidth = null;
+        if (message.baselineWidth === null || (Number.isFinite(message.baselineWidth) && message.baselineWidth > 0)) {
+          baselineWidth = message.baselineWidth;
+          if (baselineWidth === null) root.style.removeProperty('width');
+          else {
+            const body = getComputedStyle(document.body);
+            fitRightInset = parseFloat(body.marginRight) + parseFloat(body.paddingRight);
+            root.style.width = `${Math.max(0, baselineWidth - root.getBoundingClientRect().left - scrollX - fitRightInset)}px`;
+          }
+        }
+        measure(); return;
+      }
+      if (message.type === 'scroll') {
+        if (!Number.isFinite(message.ratio)) return;
+        if (message.userTime !== undefined && (!Number.isFinite(message.userTime) || message.userTime < userTime)) return;
+        const documentRoot = document.scrollingElement;
+        const range = Math.max(0, documentRoot.scrollHeight - documentRoot.clientHeight);
+        if (range === 0) return;
+        // Команда заменяет отложенный scroll, но не запрос новых размеров
+        if (!measurementPending) {
+          cancelAnimationFrame(viewportFrame);
+          viewportFrame = 0;
+        }
+        userScrollPending = false;
+        const previousScroll = documentRoot.scrollTop;
+        scrollTo({ top: Math.max(0, Math.min(1, message.ratio)) * range, behavior: 'instant' });
+        const actualScroll = documentRoot.scrollTop;
+        // Повтор той же команды сохраняет ещё ожидаемое событие, а no-op не создаёт новое
+        if (actualScroll !== previousScroll) expectedScroll = actualScroll;
+        else if (expectedScroll !== actualScroll) expectedScroll = null;
+        return;
+      }
       if (message.type === 'freeze') { freeze(); return; }
       if (message.type === 'ack') { pending = Math.max(0, pending - 1); return; }
       if (frozen || message.type !== 'apply' || !Array.isArray(message.operations) || message.operations.length > 128) return;
@@ -39,9 +173,11 @@ function frameBridge(screenId, archived) {
           if (operation.value === 'selected' && node.hasAttribute('data-choice') && (!node.matches('input,select,textarea,a[href]') || node.hasAttribute('aria-pressed'))) node.setAttribute('aria-pressed', String(node.classList.contains('selected')));
         }
       }
+      if (message.operations.length) contentChanged();
     };
     port.start();
     port.postMessage({ type: 'ready', screenId });
+    measure();
   }
   addEventListener('message', connect);
   root.addEventListener('submit', event => event.preventDefault());
@@ -69,9 +205,8 @@ function frameBridge(screenId, archived) {
 
 /** @typedef {{markup:string,selectedChoices:string[],values:Record<string,string>}} Snapshot */
 
-/** @returns {Promise<{snapshot():Snapshot,dispose():void}>} */
-export function mountScreen(container, screen, emit, selectedChoices = []) {
-  return mount(container, screen, emit, undefined, selectedChoices);
+export function mountScreen(container, screen, emit, selectedChoices = [], options = {}) {
+  return mount(container, screen, emit, undefined, selectedChoices, options);
 }
 
 // Отмена доступна до завершения асинхронной инициализации экрана
@@ -80,18 +215,19 @@ export function disposeScreen(container) {
 }
 
 // Архив восстанавливает только очищенные данные, без Worker, скриптов и событий
-export function mountSnapshot(container, snapshot) {
-  return mount(container, { id: 'archive', title: 'Archived preview', html: snapshot.markup, assets: {} }, undefined, snapshot);
+export function mountSnapshot(container, snapshot, options = {}) {
+  return mount(container, { id: 'archive', title: 'Archived preview', html: snapshot.markup, assets: {} }, undefined, snapshot, [], options);
 }
 
-async function mount(container, screen, emit, saved, selectedChoices = []) {
+async function mount(container, screen, emit, saved, selectedChoices = [], options = {}) {
   disposeScreen(container);
   const wrapper = document.createElement('section');
+  wrapper.style.cssText = 'width:100%;height:100%;min-height:0;min-width:0;display:flex;flex-direction:column';
   const iframe = document.createElement('iframe');
   iframe.title = typeof screen.title === 'string' ? screen.title : 'Interactive preview';
   iframe.setAttribute('sandbox', 'allow-scripts');
   iframe.setAttribute('referrerpolicy', 'no-referrer');
-  iframe.style.cssText = 'width:100%;height:100%;min-height:400px;border:0';
+  iframe.style.cssText = 'width:100%;height:100%;min-height:0;min-width:0;flex:1;border:0;display:block';
   const abort = new AbortController();
   const channel = new MessageChannel();
   const port = channel.port1;
@@ -110,6 +246,14 @@ async function mount(container, screen, emit, saved, selectedChoices = []) {
   const queue = [];
   const selected = new Set();
   const handle = {
+    get failed() { return failed; },
+    get filteredCssCount() { return prepared?.filteredCssCount ?? 0; },
+    setScroll(ratio, userTime) {
+      if (!disposed && !failed && Number.isFinite(ratio)) port.postMessage({ type: 'scroll', screenId: screen.id, ratio: Math.max(0, Math.min(1, ratio)), userTime });
+    },
+    measure(baselineWidth) {
+      if (!disposed && !failed) port.postMessage({ type: 'measure', screenId: screen.id, baselineWidth });
+    },
     snapshot() {
       try {
         return { markup: prepared ? serializeMarkup(prepared.root) : '', selectedChoices: [...selected], values: { ...prepared?.values } };
@@ -118,30 +262,38 @@ async function mount(container, screen, emit, saved, selectedChoices = []) {
     dispose() {
       if (disposed) return;
       disposed = true;
-      clearTimeout(watchdog);
-      abort.abort();
-      worker?.terminate();
-      port.close(); channel.port2.close();
+      stop();
       wrapper.remove();
       if (active.get(container) === handle) active.delete(container);
-      frameReady.resolve(); finished.resolve();
     },
   };
   active.set(container, handle);
   container.append(wrapper);
+  function stop() {
+    clearTimeout(watchdog);
+    abort.abort();
+    if (worker) {
+      worker.terminate();
+      worker.onmessage = worker.onerror = worker.onmessageerror = null;
+      worker = undefined;
+    }
+    queue.length = 0;
+    port.postMessage({ type: 'dispose', screenId: screen.id });
+    port.onmessage = null;
+    iframe.onload = null;
+    port.close(); channel.port2.close();
+    iframe.remove();
+    frameReady.resolve(); finished.resolve();
+  }
   function fail(reason) {
     if (disposed || failed) return;
     failed = true;
-    clearTimeout(watchdog);
-    abort.abort();
-    worker?.terminate();
-    queue.length = 0;
-    port.postMessage({ type: 'freeze', screenId: screen.id });
+    stop();
     const alert = document.createElement('p');
     alert.setAttribute('role', 'alert');
     alert.textContent = `Preview stopped: ${String(reason).slice(0, 2048)}`;
     wrapper.append(alert);
-    frameReady.resolve(); finished.resolve();
+    options.onFailure?.(String(reason));
   }
   function armWatchdog(milliseconds = 2000) {
     clearTimeout(watchdog);
@@ -190,6 +342,7 @@ async function mount(container, screen, emit, saved, selectedChoices = []) {
     for (const operation of operations) {
       if (disposed || failed) return;
       if (operation.kind === 'choice') {
+        if (options.comparison) continue;
         if (selected.has(operation.value)) selected.delete(operation.value); else selected.add(operation.value);
         if (selected.size > 128) throw new Error('Selection size limit');
         emit({ screenId: screen.id, selectedChoices: [...selected], choice: operation.value });
@@ -218,7 +371,7 @@ async function mount(container, screen, emit, saved, selectedChoices = []) {
       if (selected.has(value)) throw new Error('Duplicate initial choice');
       selected.add(value);
     }
-    prepared = await prepareMarkup(screen, abort.signal, Boolean(saved));
+    prepared = options.prepared ?? await prepareMarkup(screen, abort.signal, Boolean(saved));
     if (disposed) return handle;
     if (saved) for (const [id, text] of Object.entries(saved.values)) if (typeof text === 'string' && text.length <= 4096 && prepared.nodes.has(id)) value(id, text);
     const nonce = [...document.scripts].find(script => script.nonce)?.nonce;
@@ -229,6 +382,14 @@ async function mount(container, screen, emit, saved, selectedChoices = []) {
       const message = event.data;
       if (message?.screenId !== screen.id) return;
       if (message.type === 'ready') { frameReady.resolve(); return; }
+      if (message.type === 'escape') { options.onEscape?.(); return; }
+      if (message.type === 'viewport') {
+        if (Number.isFinite(message.ratio) && message.ratio >= 0 && message.ratio <= 1 && typeof message.scrollable === 'boolean' && Number.isFinite(message.width) && message.width > 0) {
+          if (typeof message.userScroll !== 'boolean' || typeof message.needsBaseline !== 'boolean' || !Number.isFinite(message.userTime) || message.userTime < 0 || (message.baselineWidth !== null && (!Number.isFinite(message.baselineWidth) || message.baselineWidth <= 0))) return;
+          options.onViewport?.({ ratio: message.ratio, scrollable: message.scrollable, width: message.width, userScroll: message.userScroll, userTime: message.userTime, baselineWidth: message.baselineWidth, needsBaseline: message.needsBaseline === true });
+        }
+        return;
+      }
       if (saved) return;
       if (message.type === 'error') { fail('Input event queue limit'); return; }
       const data = message.event;

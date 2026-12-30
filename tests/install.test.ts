@@ -112,7 +112,7 @@ test("a packed Git SHA installs into a clean pinned OMP profile and loads its re
       if(loaded.errors.length) throw new Error(JSON.stringify(loaded.errors));
       const entry=loaded.extensions[0];
       console.log(JSON.stringify({tools:[...entry.tools.keys()].sort(),commands:[...entry.commands.keys()]}));`], home, env);
-    expect(JSON.parse(output)).toEqual({ tools: ["visual_close", "visual_events", "visual_show"], commands: ["diagram"] });
+    expect(JSON.parse(output)).toEqual({ tools: ["visual_close", "visual_compare", "visual_events", "visual_show"], commands: ["diagram"] });
     expect(await Bun.file(join(installed, "../../../bun.lock")).text()).toContain(sha);
     for (const notice of ["mermaid/LICENSE", "dompurify/LICENSE", "dompurify/LICENSE-MPL", "quickjs-emscripten-core/LICENSE", "@jitl/quickjs-ffi-types/LICENSE", "@jitl/quickjs-wasmfile-release-sync/LICENSE"]) {
       expect(await Bun.file(join(installed, "../../", notice)).size).toBeGreaterThan(0);

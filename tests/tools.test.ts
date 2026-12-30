@@ -16,6 +16,72 @@ import { previewExternalRequests, withPreview } from "./browser";
 
 const showDetails = z.object({ screenId: z.string(), status: z.string() });
 
+const compareInput = (count = 3) => ({ title: "Compare", variants: Array.from({ length: count }, (_, i) => ({ id: `v${i}`, title: `Variant ${i}`, html: "<b id='same'>Independent</b>" })) });
+
+test("compare introduction preserves empty visual_show HTML and its resource delivery", async () => {
+  const h = extensionHost(); await h.emit("session_start");
+  for (const html of ["", " "]) {
+    const result = await h.call("visual_show", { title: "Resources", html, assets: { icon: "AQ==" } });
+    expect(result.isError).not.toBe(true);
+    const id = showDetails.parse(result.details).screenId;
+    const auth = await authenticate(h.link("brainstorming"));
+    expect(activeScreen(await snapshot(auth))).toMatchObject({ id, html });
+    expect((await fetch(new URL(`assets/${id}/icon`, auth.base), { headers: { Cookie: auth.cookie } })).status).toBe(200);
+  }
+  expect(h.confirms).toBe(1);
+});
+
+test("compare strict registration validates shape, boundaries and safe errors before consent", async () => {
+  const h = extensionHost(); await h.emit("session_start");
+  expect(h.tools.get("visual_compare")?.approval).toBe("write");
+  const schema = h.tools.get("visual_compare")!.parameters;
+  for (const count of [1, 9]) expect(schema.safeParse(compareInput(count)).success).toBe(false);
+  for (const count of [2, 3, 8]) expect(schema.safeParse(compareInput(count)).success).toBe(true);
+  expect(schema.safeParse({ ...compareInput(), html: "unexpected" }).success).toBe(false);
+  expect(schema.safeParse({ ...compareInput(), variants: [compareInput().variants[0], compareInput().variants[0]] }).success).toBe(false);
+  const indexed = await h.call("visual_compare", { ...compareInput(), variants: [compareInput().variants[0], { ...compareInput().variants[1], html: " " }] });
+  expect(indexed.details).toEqual({ error: "Invalid variants[1].html: expected nonempty HTML" });
+  const invalid = [
+    compareInput(1), compareInput(9), { ...compareInput(), html: "secret-html" }, { ...compareInput(), extra: "secret-extra" },
+    { ...compareInput(), title: " " }, { ...compareInput(), title: "a".repeat(257) },
+    ...[{ id: "bad/id" }, { id: "v0" }, { title: " " }, { title: "a".repeat(257) }, { html: " " }, { other: "secret-other" }].map(change => ({ ...compareInput(), variants: [compareInput().variants[0], { ...compareInput().variants[1], ...change }] })),
+    { ...compareInput(2), variants: [{ id: "a", title: "A", html: "é".repeat(524288) }, { id: "b", title: "B", html: "x" }] },
+    { ...compareInput(), assets: { secret: "====" } },
+  ];
+  for (const input of invalid) {
+    expect(h.tools.get("visual_compare")).toBeDefined();
+    const result = await h.call("visual_compare", input);
+    expect(result.isError).toBe(true);
+    expect(JSON.stringify(result)).not.toMatch(/secret-|bad\/id|stack|é/);
+  }
+  expect(h.confirms).toBe(0); expect(h.widgets.size).toBe(0);
+  expect((await h.call("visual_show", { title: "One", html: "one", variants: compareInput().variants })).isError).toBe(true);
+  for (const count of [2, 3, 8]) expect((await h.call("visual_compare", compareInput(count))).isError).not.toBe(true);
+  expect(h.confirms).toBe(1);
+  const boundary = { title: "é".repeat(256), variants: [{ id: "a", title: "A", html: "é".repeat(524287) }, { id: "b", title: "B", html: "é" }], assets: { image: Buffer.alloc(8 * 1024 * 1024).toString("base64") } };
+  expect((await h.call("visual_compare", boundary)).isError).not.toBe(true);
+  expect((await h.call("visual_compare", { ...boundary, assets: { ...boundary.assets, extra: "AQ==" } })).isError).toBe(true);
+});
+
+test("compare shares trusted consent, refuses without fallback and cancels pending authorization", async () => {
+  for (const options of [{ ui: false }, { confirm: async () => false }]) {
+    const h = extensionHost(options); await h.emit("session_start");
+    expect((await h.call("visual_compare", compareInput())).isError).toBe(true);
+    expect((await h.call("visual_show", { title: "One", html: "one" })).isError).toBe(true);
+    expect(h.confirms).toBe(options.ui === false ? 0 : 1); expect(h.widgets.size).toBe(0);
+  }
+  const h = extensionHost({ confirm: async () => false }); await h.emit("session_start"); await h.ask("ru", "yes");
+  expect((await h.call("visual_compare", compareInput())).isError).not.toBe(true);
+  expect((await h.call("visual_show", { title: "One", html: "one" })).isError).not.toBe(true); expect(h.confirms).toBe(0);
+  for (const action of ["abort", "session_clear", "session_shutdown"]) {
+    const entered = Promise.withResolvers<void>(); const gate = Promise.withResolvers<boolean>();
+    const pendingHost = extensionHost({ confirm: () => { entered.resolve(); return gate.promise; } }); await pendingHost.emit("session_start");
+    const cancel = new AbortController(); const pending = pendingHost.call("visual_compare", compareInput(), cancel.signal); await entered.promise;
+    if (action === "abort") cancel.abort(); else await pendingHost.emit(action);
+    gate.resolve(true); expect((await pending).isError).toBe(true); expect(pendingHost.widgets.size).toBe(0);
+  }
+});
+
 type Hook = (event: never, ctx: ExtensionContext) => unknown;
 function extensionHost(options: { ui?: boolean; confirm?: () => Promise<boolean> } = {}) {
   const h = host({ ...options, local: true });
@@ -51,7 +117,7 @@ function extensionHost(options: { ui?: boolean; confirm?: () => Promise<boolean>
 
 test("registered tools enforce the public result contract and diagram commands change only session modes", async () => {
   const h = extensionHost(); await h.emit("session_start");
-  expect([...h.tools.keys()].sort()).toEqual(["visual_close", "visual_events", "visual_show"]);
+  expect([...h.tools.keys()].sort()).toEqual(["visual_close", "visual_compare", "visual_events", "visual_show"]);
   await h.command(); expect(h.widgets.size).toBe(0);
   await h.command("manual"); expect(sessionMode(h.ctx)?.mode).toBe("manual");
   await h.command("smart"); expect(sessionMode(h.ctx)?.mode).toBe("smart");
@@ -281,7 +347,7 @@ test("the pinned OMP loader registers all tools and the command in an isolated h
     });
     const [exit, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
     expect(exit).toBe(0); expect(stderr).toBe("");
-    expect(JSON.parse(stdout)).toEqual({ tools: ["visual_close", "visual_events", "visual_show"], commands: ["diagram"] });
+    expect(JSON.parse(stdout)).toEqual({ tools: ["visual_close", "visual_compare", "visual_events", "visual_show"], commands: ["diagram"] });
   } finally { await rm(home, { recursive: true, force: true }); }
 });
 
@@ -362,7 +428,7 @@ test("real OMP consent and lifecycle drive the production browser, QuickJS feedb
       skills: [], rules: [], contextFiles: [], noContextFiles: true, promptTemplates: [], slashCommands: [],
       enableMCP: false, enableLsp: false, enableIrc: false, skipPythonPreflight: true,
       bindProcessState: false, cacheWarming: "off", autoTitle: false, hasUI: true,
-      toolNames: ["ask", "visual_show", "visual_events", "visual_close"], requireYieldTool: false,
+      toolNames: ["ask", "visual_show", "visual_compare", "visual_events", "visual_close"], requireYieldTool: false,
       systemPrompt: "Use only the local fixture operation", autoApprove: true,
       disableModelFallback: true, disableServerSideFallback: true,
     });

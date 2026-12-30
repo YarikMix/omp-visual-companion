@@ -3,6 +3,31 @@ import { createScreens } from "../src/screens";
 import type { Screen, Selection } from "../src/wire";
 
 const screen = (id: string): Screen => ({ id, title: "Options", html: "<p>Options</p>", assets: {} });
+
+test("compare selection only accepts one known variant and snapshots mutable input", () => {
+  const screens = createScreens();
+  const set = { id: "set", title: "Set", variants: [{ id: "a", title: "A", html: "same" }, { id: "b", title: "B", html: "same" }], assets: { icon: new Uint8Array([1]) } };
+  screens.show(set);
+  set.variants[1]!.id = "changed";
+  expect(screens.accept({ screenId: "set", selectedChoices: ["changed"] })).toBe(false);
+  expect(screens.accept({ screenId: "set", selectedChoices: ["missing"] })).toBe(false);
+  expect(screens.accept({ screenId: "set", selectedChoices: ["a", "b"] })).toBe(false);
+  expect(screens.accept({ screenId: "set", selectedChoices: ["a"], choice: "a" })).toBe(false);
+  expect(screens.accept({ screenId: "set", selectedChoices: ["b"] })).toBe(true);
+  expect(screens.read("set")).toEqual({ screenId: "set", selectedChoices: ["b"] });
+  expect(() => screens.show(set)).toThrow();
+  expect(screens.accept({ screenId: "set", selectedChoices: [] })).toBe(true);
+  expect(screens.read("set")).toEqual({ screenId: "set", selectedChoices: [] });
+  screens.clear(); expect(screens.accept({ screenId: "set", selectedChoices: ["a"] })).toBe(false);
+});
+
+test("compare screen IDs cannot be reused with different assets or modes", () => {
+  const screens = createScreens(); const one = screen("one"); screens.show(one);
+  expect(() => screens.show({ id: "missing-assets", title: "Invalid", html: "invalid" } as never)).toThrow();
+  expect(() => screens.show(one)).not.toThrow();
+  expect(() => screens.show({ ...one, assets: { image: new Uint8Array([1]) } })).toThrow();
+  expect(() => screens.show({ id: "one", title: "Options", assets: {}, variants: [{ id: "a", title: "A", html: "a" }, { id: "b", title: "B", html: "b" }] })).toThrow();
+});
 test("absence, empty choice, replacement and clear have distinct outcomes", () => {
   const screens = createScreens();
   screens.show(screen("one"));

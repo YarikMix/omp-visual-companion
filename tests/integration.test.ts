@@ -39,7 +39,7 @@ test("the actual pinned OMP CLI resolves every installed browser asset including
       expect(assets.error).toBeUndefined();
       expect(assets.wasm).toBe(true);
       expect(assets.diagrams).toEqual(["channel.js", "diagrams.css", "diagrams.html", "diagrams.js", "mermaid.min.js", "purify.min.js"]);
-      expect(assets.brainstorming).toEqual(["brainstorming.css", "brainstorming.html", "brainstorming.js", "channel.js", "chunk-V2S4ZYJR.mjs", "emscripten-module.browser.mjs", "emscripten-module.wasm", "ffi.mjs", "markup.js", "module-ES6BEMUI.mjs", "purify.es.mjs", "quickjs-ffi-types.mjs", "runtime.worker.js", "sandbox.js"]);
+      expect(assets.brainstorming).toEqual(["brainstorming.css", "brainstorming.html", "brainstorming.js", "channel.js", "chunk-V2S4ZYJR.mjs", "comparison.js", "emscripten-module.browser.mjs", "emscripten-module.wasm", "ffi.mjs", "markup.js", "module-ES6BEMUI.mjs", "purify.es.mjs", "quickjs-ffi-types.mjs", "runtime.worker.js", "sandbox.js"]);
       await withPreview(async page => {
         await browserExpect(page.locator("svg")).toBeVisible();
         expect(previewExternalRequests(page)).toEqual([]);
@@ -82,7 +82,7 @@ async function withSession(run: (session: { call: (name: string, args?: object) 
         sessionManager:SessionManager.inMemory(process.env.HOME),model,preloadedExtensions:loaded,disableExtensionDiscovery:true,
         skills:[],rules:[],contextFiles:[],noContextFiles:true,promptTemplates:[],slashCommands:[],enableMCP:false,enableLsp:false,enableIrc:false,
         skipPythonPreflight:true,bindProcessState:false,cacheWarming:"off",autoTitle:false,hasUI:true,
-        toolNames:["visual_show","visual_events","visual_close"],requireYieldTool:false,systemPrompt:"Use only fixture operations",autoApprove:true,
+        toolNames:["visual_show","visual_compare","visual_events","visual_close"],requireYieldTool:false,systemPrompt:"Use only fixture operations",autoApprove:true,
         disableModelFallback:true,disableServerSideFallback:true});
       created.session.agent.streamFn=model.stream;
       await runRpcMode(created.session,{setToolUIContext:created.setToolUIContext});
@@ -154,6 +154,18 @@ test("installed OMP launches packaged diagrams and QuickJS feedback offline with
       await browserExpect.poll(() => session.call("visual_events", { screenId: shown.screenId })).toEqual({ event: { screenId: shown.screenId, selectedChoices: ["picked"], choice: "picked" } });
       expect(page.workers()).toHaveLength(1);
       expect(new URL(page.url()).hash).toBe("");
+      const compared = await session.call('visual_compare', { title: 'Independent layouts', variants: [
+        { id: 'v1', title: 'Compact', html: '<h1>Compact layout</h1>' },
+        { id: 'v2', title: 'Balanced', html: '<h1>Balanced layout</h1>' },
+        { id: 'v3', title: 'Spacious', html: '<h1>Spacious layout</h1>' },
+      ] });
+      await page.locator('#live [data-variant="v2"]').getByRole('combobox').selectOption('v3');
+      const choose = page.locator('#live [data-variant="v3"]').getByRole('button', { name: 'Choose', exact: true });
+      await choose.click();
+      await browserExpect.poll(() => session.call('visual_events', { screenId: compared.screenId })).toEqual({ event: { screenId: compared.screenId, selectedChoices: ['v3'] } });
+      await choose.click();
+      await browserExpect.poll(() => session.call('visual_events', { screenId: compared.screenId })).toEqual({ event: { screenId: compared.screenId, selectedChoices: [] } });
+      expect(page.workers()).toHaveLength(3);
       expect(await session.call("visual_close")).toEqual({ closed: true });
       await browserExpect(page.locator("iframe")).toHaveCount(0);
       expect(previewExternalRequests(page)).toEqual([]);
