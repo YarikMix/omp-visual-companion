@@ -2,8 +2,9 @@
 // MIT, Copyright (c) 2025 Jesse Vincent — см LICENSE
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import type { ServerWebSocket } from "bun";
+import { createScreens } from "./screens";
 import {
-  ID, MAX_ASSET_BYTES, MAX_EVENT_BYTES, MAX_HTML_BYTES, readClientEvent,
+  ID, MAX_EVENT_BYTES, readClientEvent, validSelection,
   type Channel, type Selection, type Session, type SessionOptions,
   type View, type ViewFrame,
 } from "./wire";
@@ -78,6 +79,7 @@ export function createChannelServer(
   let stopPromise: Promise<void> | undefined;
   let idleTimer: Timer;
   const clients = new Set<ServerWebSocket<Client>>();
+  const screens = createScreens();
 
   function reply(body: BodyInit | null, status = 200, headers: Record<string, string> = {}): Response {
     return new Response(body, { status, headers: {
@@ -213,6 +215,7 @@ export function createChannelServer(
         if (ws.data.readySequence !== frame.sequence || frame.view.channel !== "brainstorming" || frame.view.screen?.id !== event.screenId) {
           ws.send('{"type":"error","error":"Inactive screen"}'); return;
         }
+        if (!validSelection(frame.view.screen!, event)) { ws.send('{"type":"error","error":"Invalid selection"}'); return; }
         const selection: Selection = { screenId: event.screenId, selectedChoices: event.selectedChoices };
         if (event.choice !== undefined) selection.choice = event.choice;
         frame.selectedChoices = [...event.selectedChoices];
@@ -237,22 +240,17 @@ export function createChannelServer(
       if (view.selection) next.selection = view.selection;
     } else if (!view.screen) {
       next = { channel: view.channel, screen: null };
+      screens.clear();
     } else {
       const screen = view.screen;
-      if (!ID.test(screen.id)) throw new Error("Invalid screen ID");
-      if (Buffer.byteLength(screen.html) > MAX_HTML_BYTES) throw new Error("HTML exceeds 1 MiB");
-      let bytes = 0;
-      for (const [id, body] of Object.entries(screen.assets)) {
-        if (!ID.test(id)) throw new Error("Invalid asset ID");
-        bytes += body.byteLength;
-        if (bytes > MAX_ASSET_BYTES) throw new Error("Screen assets exceed 8 MiB");
-      }
+      screens.show(screen);
       const urls: Record<string, string> = Object.create(null);
       for (const [id, body] of Object.entries(screen.assets)) {
         assets[id] = body.slice();
         urls[id] = `assets/${screen.id}/${id}`;
       }
-      next = { channel: view.channel, screen: { id: screen.id, title: screen.title, html: screen.html, assets: urls } };
+      const content = "variants" in screen ? { variants: screen.variants.map(variant => ({ ...variant })) } : { html: screen.html };
+      next = { channel: view.channel, screen: { id: screen.id, title: screen.title, ...content, assets: urls } };
       if (state.frame.view.channel === "brainstorming" && state.frame.view.screen?.id === screen.id) selectedChoices = state.frame.selectedChoices;
     }
     state.assets = assets;

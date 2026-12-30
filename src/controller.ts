@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import type { ExtensionContext, ToolCallEvent, ToolResultEvent } from "@oh-my-pi/pi-coding-agent";
 import type { SessionEntry } from "@oh-my-pi/pi-coding-agent/session/session-entries";
 import { browserAssets } from "./assets";
@@ -10,10 +10,12 @@ import { createPlacement, target } from "./placement";
 import { createScreens } from "./screens";
 import { startSession } from "./session";
 import { measurementHint, shouldOpen } from "./width";
-import { ID, MAX_ASSET_BYTES, MAX_HTML_BYTES, type Channel, type Screen, type Session } from "./wire";
+import { ID, MAX_ASSET_BYTES, ScreenInputError, screenKey, validateContent, type Channel, type Screen, type Session, type Variant } from "./wire";
 
 export interface ControllerOptions { env?: Environment; run?: Run; now?: () => number }
 export interface ShowInput { title: string; html: string; assets?: Record<string, string> }
+export interface CompareInput { title: string; variants: Variant[]; assets?: Record<string, string> }
+export type { Variant } from "./wire";
 export interface ShowResult { screenId: string; status: "opened" | "updated" | "link" | "pending" }
 export type Lifecycle = "start" | "switch" | "branch" | "clear" | "tree" | "shutdown";
 
@@ -111,23 +113,21 @@ class Owner {
   }
 }
 
-function decode(input: ShowInput): { key: string; html: string; title: string; assets: Record<string, Uint8Array> } {
-  if (typeof input.title !== "string" || !input.title.trim() || input.title.length > 256 || typeof input.html !== "string" || Buffer.byteLength(input.html) > MAX_HTML_BYTES) throw new Error("Invalid screen");
+function decode(input: ShowInput | CompareInput): { key: string; screen: Screen } {
+  validateContent(input);
   const assets: Record<string, Uint8Array> = Object.create(null);
-  const hash = createHash("sha256");
-  hash.update(input.title.length + ":").update(input.title).update(input.html.length + ":").update(input.html);
   let total = 0;
-  if (input.assets !== undefined && (!input.assets || typeof input.assets !== "object" || Array.isArray(input.assets))) throw new Error("Invalid assets");
-  for (const id of Object.keys(input.assets ?? {}).sort()) {
+  for (const id of Object.keys(input.assets ?? {})) {
     const value = input.assets![id]!;
-    if (!ID.test(id) || typeof value !== "string" || value.length > Math.ceil(MAX_ASSET_BYTES / 3) * 4 || value.length % 4 !== 0) throw new Error("Invalid assets");
+    if (!ID.test(id) || typeof value !== "string" || value.length > Math.ceil(MAX_ASSET_BYTES / 3) * 4 || value.length % 4 !== 0) throw new ScreenInputError("Invalid assets: expected named base64 data");
     const bytes = Buffer.from(value, "base64");
     total += bytes.byteLength;
-    if (total > MAX_ASSET_BYTES || bytes.toString("base64") !== value) throw new Error("Invalid assets");
+    if (total > MAX_ASSET_BYTES || bytes.toString("base64") !== value) throw new ScreenInputError("Invalid assets: noncanonical base64 or total exceeds 8 MiB");
     assets[id] = bytes;
-    hash.update(id.length + ":").update(id).update(bytes.byteLength + ":").update(bytes);
   }
-  return { key: hash.digest("hex"), html: input.html, title: input.title, assets };
+  const content = "variants" in input ? { variants: input.variants.map(variant => ({ ...variant })) } : { html: input.html };
+  const screen: Screen = { id: "pending", title: input.title, ...content, assets };
+  return { key: screenKey(screen), screen };
 }
 
 export function createController(getMode: (ctx: ExtensionContext) => SessionMode | undefined, options: ControllerOptions = {}) {
@@ -316,7 +316,7 @@ export function createController(getMode: (ctx: ExtensionContext) => SessionMode
       });
     },
 
-    async show(ctx: ExtensionContext, input: ShowInput, signal?: AbortSignal): Promise<ShowResult> {
+    async show(ctx: ExtensionContext, input: ShowInput | CompareInput, signal?: AbortSignal): Promise<ShowResult> {
       const state = owner(ctx);
       const generation = state.generation;
       const value = decode(input);
@@ -328,7 +328,7 @@ export function createController(getMode: (ctx: ExtensionContext) => SessionMode
         const session = await listener(state, generation, ctx, signal, consent);
         const first = !state.last;
         if (state.last?.key !== value.key) {
-          const screen: Screen = { id: randomUUID(), title: value.title, html: value.html, assets: value.assets };
+          const screen: Screen = { ...value.screen, id: randomUUID() };
           state.screens.show(screen);
           session.publish({ channel: "brainstorming", screen });
           state.last = { key: value.key, screenId: screen.id };

@@ -75,6 +75,45 @@ async function connect(auth: Auth, origin = auth.origin) {
   };
 }
 
+test("compare validates direct publication and rejects invalid votes before persistence or broadcast", async () => {
+  const selected: Selection[] = []; const session = await setup(s => selected.push(s)); const auth = await exchange(session);
+  const screen = { id: "set", title: "Set", variants: [{ id: "a", title: "A", html: "same" }, { id: "b", title: "B", html: "same" }], assets: {} };
+  session.publish({ channel: "brainstorming", screen });
+  expect(() => session.publish({ channel: "brainstorming", screen: { id: "missing-assets", title: "Invalid", html: "invalid" } as never })).toThrow();
+  expect(() => session.publish({ channel: "brainstorming", screen })).not.toThrow();
+  screen.variants[0]!.html = "mutated";
+  const c = await connect(auth); const frame = await c.next();
+  expect(frame.view.screen).toMatchObject({ variants: [{ id: "a", html: "same" }, { id: "b", html: "same" }] });
+  c.ws.send(JSON.stringify({ type: "ready", epoch: frame.epoch, sequence: frame.sequence })); await c.next();
+  const vote = { type: "selection", epoch: frame.epoch, sequence: frame.sequence, screenId: "set", selectedChoices: ["b"] };
+  c.ws.send(JSON.stringify(vote)); expect((await c.next()).type).toBe("selection");
+  for (const invalid of [{ selectedChoices: ["missing"] }, { selectedChoices: ["a", "b"] }, { choice: "b" }]) {
+    c.ws.send(JSON.stringify({ ...vote, ...invalid })); expect((await c.next()).type).toBe("error");
+    const restored = await connect(auth); expect((await restored.next()).selectedChoices).toEqual(["b"]); restored.ws.close();
+  }
+  expect(selected).toEqual([{ screenId: "set", selectedChoices: ["b"] }]);
+  c.ws.send(JSON.stringify({ ...vote, selectedChoices: [] })); expect((await c.next()).type).toBe("selection");
+  const empty = await connect(auth); expect((await empty.next()).selectedChoices).toEqual([]);
+  for (const invalid of [
+    { ...screen, id: "invalid1", html: "extra" }, { ...screen, id: "invalid2", variants: screen.variants.slice(0, 1) },
+    { ...screen, id: "invalid3", variants: [screen.variants[0], screen.variants[0]] },
+    { ...screen, id: "invalid4", variants: [{ ...screen.variants[0], title: " " }, screen.variants[1]] },
+    screen,
+  ]) expect(() => session.publish({ channel: "brainstorming", screen: invalid as never })).toThrow();
+  const current = await connect(auth); const unchanged = await current.next(); expect(unchanged.sequence).toBe(frame.sequence); expect(unchanged.selectedChoices).toEqual([]);
+  session.clear("brainstorming"); await c.next();
+  c.ws.send(JSON.stringify(vote)); expect((await c.next()).type).toBe("error");
+});
+
+test("compare introduction preserves direct single-screen empty HTML resource fixtures", async () => {
+  const session = await setup(); const auth = await exchange(session);
+  session.publish({ channel: "brainstorming", screen: { id: "empty", title: "Resources", html: "", assets: { icon: new Uint8Array([42]) } } });
+  const c = await connect(auth); const frame = await c.next();
+  expect(frame.view.screen!.html).toBe("");
+  const resource = await fetch(auth.base + "assets/empty/icon", { headers: { Cookie: auth.cookie } });
+  expect(resource.status).toBe(200); expect(new Uint8Array(await resource.arrayBuffer())).toEqual(new Uint8Array([42]));
+});
+
 function selection(frame: TestMessage, screenId = "screen-a") {
   return { type: "selection", epoch: frame.epoch, sequence: frame.sequence, screenId, selectedChoices: ["a"], choice: "a" };
 }

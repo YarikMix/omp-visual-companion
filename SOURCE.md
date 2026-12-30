@@ -67,7 +67,14 @@ Bun retains dependency license files during installation and the acceptance test
 
 ## Extension boundary
 
-The main-agent-only entry point registers /diagram and visual_show, visual_events and visual_close
+The main-agent-only entry point registers /diagram and exactly four visual tools: visual_show, visual_compare, visual_events and visual_close
+The built-in ask belongs to OMP, not the plugin
+Agents must verify ask and all four tools before offering any preview; incomplete availability means chat only, with no older-version adapters or fallback
+Use visual_show for a single layout and visual_compare for two to eight independent HTML variants; the shell owns comparison selection and controls
+Safe local CSS variables, repeat and minmax are supported without allowing URL substitution or external loads, with local filtering counts
+Screen limits are 1 MiB total source HTML, 8 MiB decoded shared assets, 16 MiB normalized comparison markup and 16 KiB feedback
+History retains at most 20 screens and 32 MiB snapshots without running archived scripts
+Comparison feedback contains one external variant choice or none, never implementation authorization
 No listener or browser is started by loading the extension
 Session-local modes do not change user configuration
 Brainstorming requires trusted UI consent and never grants implementation permission

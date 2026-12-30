@@ -13,7 +13,7 @@ async function loadAssets(): Promise<BrowserRegistry> {
   const brainstorming: BrowserBundle = { entry: "brainstorming.js", assets: Object.create(null) };
   for (const [bundle, ids] of [
     [diagrams, ["diagrams.js", "diagrams.html", "diagrams.css", "channel.js"]],
-    [brainstorming, ["brainstorming.js", "brainstorming.html", "brainstorming.css", "channel.js", "sandbox.js", "markup.js", "runtime.worker.js"]],
+    [brainstorming, ["brainstorming.js", "brainstorming.html", "brainstorming.css", "channel.js", "comparison.js", "sandbox.js", "markup.js", "runtime.worker.js"]],
   ] as const) {
     for (const id of ids) {
       let type = "text/javascript";

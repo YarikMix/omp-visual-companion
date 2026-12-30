@@ -1,4 +1,11 @@
-<header><h1>Brainstorming</h1><label for="screens">Screen history</label><select id="screens" aria-label="Screen history"></select><button id="latest" type="button">Active screen</button></header>
-<p>Selections are feedback, not permission to implement</p>
-<p id="status" role="status">Waiting for a screen</p>
+<header>
+  <h1 class="visually-hidden">Brainstorming</h1>
+  <label class="visually-hidden" for="screens">Screen history</label><select id="screens" aria-label="Screen history"></select>
+  <button id="latest" type="button" aria-label="Active screen" title="Return to active screen">Live</button>
+  <label class="visually-hidden" for="zoom">Preview scale</label><select id="zoom" aria-label="Preview scale"><option value="fit">Fit</option><option value="0.5">50%</option><option value="0.75">75%</option><option value="1" selected>100%</option><option value="1.25">125%</option><option value="1.5">150%</option></select>
+  <button id="fullscreen" type="button">Fullscreen</button>
+  <span class="feedback-hint" title="Selections are feedback, not permission to implement">Feedback only</span>
+  <span id="status" class="visually-hidden" role="status">Waiting for a screen</span>
+  <span id="css-summary" role="status"></span><span id="archive-note" role="status"></span><span id="fullscreen-note" role="status"></span>
+</header>
 <main><div id="live"></div><div id="archive" hidden></div></main>

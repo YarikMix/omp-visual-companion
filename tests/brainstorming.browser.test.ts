@@ -1,36 +1,21 @@
 import { expect, test } from "bun:test";
 import { expect as browserExpect, type Page } from "@playwright/test";
 import { withPreview, previewExternalRequests, previewSession } from "./browser";
-import type { BrowserBundle, Selection } from "../src/wire";
+import type { Selection } from "../src/wire";
+import { browserAssets } from "../src/assets";
 import { startSession } from "../src/session";
 
 declare global {
   interface Window { nextRejectedRender: Promise<void>; fixtureSocket?: WebSocket }
 }
 
-async function bundle(): Promise<BrowserBundle> {
-  const assets: BrowserBundle["assets"] = {};
-  for (const id of ["brainstorming.html", "brainstorming.css", "brainstorming.js", "channel.js", "sandbox.js", "markup.js", "runtime.worker.js"]) {
-    const file = Bun.file(new URL("../web/" + id, import.meta.url));
-    assets[id] = { body: new Uint8Array(await file.arrayBuffer()), type: file.type };
-  }
-  const core = new URL("./dist/", import.meta.resolve("quickjs-emscripten-core/package.json"));
-  const wasm = new URL("./dist/", import.meta.resolve("@jitl/quickjs-wasmfile-release-sync/package.json"));
-  for (const id of ["module-ES6BEMUI.mjs", "chunk-V2S4ZYJR.mjs"]) {
-    assets[id] = { body: new TextEncoder().encode((await Bun.file(new URL(id, core)).text()).replaceAll('from"@jitl/quickjs-ffi-types"', 'from"./quickjs-ffi-types.mjs"')), type: "text/javascript" };
-  }
-  for (const [id, path] of [["quickjs-ffi-types.mjs", "@jitl/quickjs-ffi-types"], ["purify.es.mjs", "dompurify"]]) {
-    assets[id!] = { body: new Uint8Array(await Bun.file(new URL(import.meta.resolve(path!))).arrayBuffer()), type: "text/javascript" };
-  }
-  for (const id of ["ffi.mjs", "emscripten-module.browser.mjs", "emscripten-module.wasm"]) {
-    assets[id] = { body: new Uint8Array(await Bun.file(new URL(id, wasm)).arrayBuffer()), type: id.endsWith(".wasm") ? "application/wasm" : "text/javascript" };
-  }
-  return { entry: "brainstorming.js", assets };
+async function bundle() {
+  return (await browserAssets()).brainstorming;
 }
-const html = `<div class="options"><div id="a" data-choice="a" onclick="toggleSelect(this)"><span>Alpha</span></div><button id="b" data-choice="b" onclick="toggleSelect(this)">Beta</button></div>
-<div class="cards"><div id="c" data-choice="c" onclick="toggleSelect(this)">Gamma<div data-multiselect><button id="d" data-choice="d" onclick="toggleSelect(this)">Delta</button></div></div></div>
-<div data-multiselect><button id="e" data-choice="e" onclick="toggleSelect(this)">Echo</button><button id="f" data-choice="f" onclick="toggleSelect(this)">Foxtrot</button></div>
-<button id="explicit" onclick="brainstorm.choice('explicit')">Explicit</button><output id="stamp"></output><output id="count">0</output><button id="increment">Increment</button><script>let n=0;ui.text('stamp',String(Math.random()));ui.on('increment','click',()=>ui.text('count',++n));</script>`;
+const html = `<div class="options"><div id="a" data-choice="a"><span>Alpha</span></div><button id="b" data-choice="b">Beta</button></div>
+<div class="cards"><div id="c" data-choice="c">Gamma<div data-multiselect><button id="d" data-choice="d">Delta</button></div></div></div>
+<div data-multiselect><button id="e" data-choice="e">Echo</button><button id="f" data-choice="f">Foxtrot</button></div>
+<button id="explicit" onclick="ui.choice('explicit')">Explicit</button><output id="stamp"></output><output id="count">0</output><button id="increment">Increment</button><script>let n=0;ui.text('stamp',String(Math.random()));ui.on('increment','click',()=>ui.text('count',++n));</script>`;
 function publish(page: Page, id: string, source = html) {
   previewSession(page).publish({ channel: "brainstorming", screen: { id, title: id, html: source, assets: {} } });
 }
@@ -101,7 +86,7 @@ for (const selected of [true, false]) {
   }, 20000);
 }
 
-test("legacy groups, nested choices, keyboard, focus and explicit VM feedback", async () => {
+test("data-choice groups, nested choices, keyboard, focus and explicit VM feedback", async () => {
   const events: Selection[] = [];
   await withPreview(async page => {
     page.setDefaultTimeout(3000);
@@ -234,24 +219,44 @@ test('duplicate IDs stop visibly, malformed full documents stay inert and a late
     page.setDefaultTimeout(3000);
     publish(page, 'duplicate', '<button id="same">First</button><button id="same">Second</button>');
     await browserExpect(page.locator('[role=alert]')).toHaveText(/Duplicate element ID/);
-    publish(page, 'safe', '<!doctype html><html><head><style>@import "https://blocked.invalid/theme.css";</style></head><body><img src="https://blocked.invalid/image"><button id="answer" data-choice="answer" onclick="toggleSelect(this)">Answer</button><script>ui.on("answer","click",()=>{try{parent.document.body.remove()}catch{}})</script></body></html>');
+    publish(page, 'safe', '<!doctype html><html><head><style>@import "https://blocked.invalid/theme.css";</style></head><body><img src="https://blocked.invalid/image"><button id="answer" data-choice="answer">Answer</button><script>ui.on("answer","click",()=>{try{parent.document.body.remove()}catch{}})</script></body></html>');
     await ready(page);
     await frame(page).locator('#answer').click();
     await browserExpect.poll(() => events.at(-1)?.selectedChoices).toEqual(['answer']);
     expect(previewExternalRequests(page)).toEqual([]);
     await browserExpect(page.locator('#screens')).toBeVisible();
-    publish(page, 'literal', '<button id="literal" data-choice="&lt;/script&gt;&lt;script&gt;ui.choice(123)&lt;/script&gt;" onclick="toggleSelect(this)">Literal choice</button>');
+    publish(page, 'literal', '<button id="literal" data-choice="&lt;/script&gt;&lt;script&gt;ui.choice(123)&lt;/script&gt;">Literal choice</button>');
     await ready(page);
     await frame(page).locator('#literal').click({ timeout: 1500 });
     await browserExpect.poll(() => events.at(-1)?.selectedChoices).toEqual(['</script><script>ui.choice(123)</script>']);
   }, { channel: 'brainstorming', bundle: await bundle(), onSelection: event => events.push(event) });
 }, 20000);
 
+test('zoom numeric labels fit the native control at 490px', async () => {
+  await withPreview(async page => {
+    await page.setViewportSize({ width: 490, height: 800 });
+    publish(page, 'zoom-labels', '<p>Scale preview</p>'); await ready(page);
+    for (const [value, label] of [['1', '100%'], ['1.25', '125%'], ['1.5', '150%']]) {
+      await page.locator('#zoom').selectOption(value!);
+      const space = await page.locator('#zoom').evaluate(node => {
+        const select = node as HTMLSelectElement;
+        const style = getComputedStyle(select);
+        const canvas = document.createElement('canvas');
+        const context = canvas.getContext('2d')!; context.font = style.font;
+        return { available: select.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight) - 24, text: context.measureText(select.selectedOptions[0]!.text).width };
+      });
+      if (process.env.VISUAL_COMPARE_SCREENSHOTS) await page.screenshot({ path: `${process.env.VISUAL_COMPARE_SCREENSHOTS}/zoom-narrow-${label}.png` });
+      expect(space.available).toBeGreaterThanOrEqual(space.text);
+      expect(await page.locator('#zoom').evaluate(node => (node as HTMLSelectElement).selectedOptions[0]!.text)).toBe(label!);
+    }
+  }, { channel: 'brainstorming', bundle: await bundle() });
+}, 20000);
+
 test('screen history evicts old snapshots without discarding the live screen', async () => {
   await withPreview(async page => {
     page.setDefaultTimeout(3000);
     for (let index = 0; index < 22; index++) {
-      publish(page, `version-${index}`, `<button id="choice" data-choice="keep" onclick="toggleSelect(this)">Version ${index}</button>`);
+      publish(page, `version-${index}`, `<button id="choice" data-choice="keep">Version ${index}</button>`);
       await ready(page);
     }
     const ids = await page.locator('#screens option').evaluateAll(options => options.map(option => (option as HTMLOptionElement).value));
@@ -283,7 +288,7 @@ test('refresh restores a large multiselect without exhausting the VM operation q
   const events: Selection[] = [];
   await withPreview(async page => {
     page.setDefaultTimeout(3000);
-    const choices = Array.from({ length: 128 }, (_, index) => `<button id="many-${index}" data-choice="many-${index}" onclick="toggleSelect(this)">${index}</button>`).join('');
+    const choices = Array.from({ length: 128 }, (_, index) => `<button id="many-${index}" data-choice="many-${index}">${index}</button>`).join('');
     publish(page, 'many', `<div data-multiselect>${choices}</div><output id="boot"></output><button id="all">All</button><script>ui.text('boot','initialized');ui.on('all','click',()=>{for(let i=0;i<128;i++)ui.choice('many-'+i)});</script>`);
     await ready(page);
     await frame(page).locator('#all').click();
@@ -322,6 +327,49 @@ for (const action of ['clear', 'replacement']) {
       await browserExpect(frame(page).locator('#count')).toHaveText('1');
       expect(previewExternalRequests(page)).toEqual([]);
     }, { channel: 'brainstorming', bundle: await bundle() });
+  }, 20000);
+}
+
+test('single Astra percentage overflow has a stable fit baseline', async () => {
+  await withPreview(async page => {
+    publish(page, 'percent-single', '<div style="width:200%;height:800px;background:#165ccf">Percentage</div>'); await ready(page);
+    await page.getByRole('combobox', {name:'Preview scale'}).selectOption('fit');
+    await browserExpect.poll(() => frame(page).evaluate(() => innerWidth)).toBeGreaterThan(800);
+    for (let n = 0; n < 8; n++) {
+      await frame(page).evaluate(() => (() => { const painted = Promise.withResolvers<void>(); requestAnimationFrame(() => requestAnimationFrame(painted.resolve)); return painted.promise; })());
+      expect(await frame(page).evaluate(() => innerWidth)).toBeLessThan(1100);
+    }
+  }, {channel:'brainstorming',bundle:await bundle()});
+}, 20000);
+
+test('single Astra fixed width fit exposes both edges', async () => {
+  await withPreview(async page => {
+    publish(page, 'fixed-single', '<div style="width:1200px;height:900px;background:#165ccf">Astra fixed</div>'); await ready(page);
+    await page.getByRole('combobox', { name: 'Preview scale' }).selectOption('fit');
+    await browserExpect.poll(() => frame(page).evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    const box = (await page.locator('#live iframe').boundingBox())!;
+    expect(box.x + box.width).toBeLessThanOrEqual(490);
+  }, { channel: 'brainstorming', bundle: await bundle() });
+}, 20000);
+
+for (const colorScheme of ['light', 'dark'] as const) {
+  test(`single Astra styles and fill ${colorScheme}`, async () => {
+    await withPreview(async page => {
+      await page.setViewportSize({ width: 1280, height: 360 });
+      publish(page, 'astra', `<style>.catalog{--blue:#165ccf;--line:#dce3ee;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:12px}.product{border:1px solid var(--line);padding:12px}.cta{background:var(--blue);color:white;padding:12px;border:0}</style><h1>Astra catalog</h1><div class="catalog"><article class="product"><h2>Atlas</h2><p>Local synthetic product</p><button id="cta" class="cta">Add to catalog</button></article><article class="product"><h2>Orbit</h2><p>Another synthetic product</p></article></div>`); await ready(page);
+      await browserExpect(frame(page).locator('#cta')).toHaveCSS('background-color', 'rgb(22, 92, 207)');
+      const box = (await page.locator('#live iframe').boundingBox())!;
+      expect(Math.abs(360 - box.y - box.height)).toBeLessThan(16);
+      await browserExpect(page.getByRole('combobox', { name: 'Preview scale' })).toHaveValue('1');
+      if (process.env.VISUAL_COMPARE_SCREENSHOTS) {
+        await page.setViewportSize({ width: 1100, height: 800 });
+        await browserExpect.poll(async () => (await page.locator('#live iframe').boundingBox())!.height).toBeGreaterThan(600);
+        await page.screenshot({ path: `${process.env.VISUAL_COMPARE_SCREENSHOTS}/single-astra-${colorScheme}.png` });
+        await page.setViewportSize({ width: 490, height: 800 });
+        await page.screenshot({ path: `${process.env.VISUAL_COMPARE_SCREENSHOTS}/single-astra-narrow-${colorScheme}.png` });
+      }
+      expect(previewExternalRequests(page)).toEqual([]);
+    }, { channel: 'brainstorming', bundle: await bundle(), colorScheme });
   }, 20000);
 }
 
