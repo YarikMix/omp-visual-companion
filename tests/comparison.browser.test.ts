@@ -497,9 +497,12 @@ test('compare sync follows latest user scroll', async () => {
     await page.setViewportSize({ width: 1100, height: 800 });
     previewSession(page).publish({ channel: 'brainstorming', screen: { id: 'scroll', title: 'Scroll', variants: set, assets: {} } }); await ready(page);
     await wheelVariant(page, 'v1', 1100);
+    await browserExpect.poll(() => scrollRatio(page, 'v1')).toBeGreaterThan(0);
     await browserExpect.poll(async () => Math.abs(await scrollRatio(page, 'v1') - await scrollRatio(page, 'v3'))).toBeLessThan(0.01);
     expect(await scrollRatio(page, 'v3')).toBeGreaterThan(0.2);
+    const prior = await scrollRatio(page, 'v3');
     await wheelVariant(page, 'v3', 2500);
+    await browserExpect.poll(() => scrollRatio(page, 'v3')).toBeGreaterThan(prior);
     await browserExpect.poll(async () => Math.abs(await scrollRatio(page, 'v1') - await scrollRatio(page, 'v3'))).toBeLessThan(0.01);
     const saved = await scrollRatio(page, 'v1');
     await page.setViewportSize({ width: 1100, height: 360 });
