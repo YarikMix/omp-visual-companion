@@ -81,6 +81,24 @@ test("renewal cannot override refusal or replay an old result", async () => {
   }
 });
 
+test("delayed list cannot open after a new unanswered or denied offer", async () => {
+  for (const stage of ["terminal", "browser"] as const) for (const denied of [false, true]) {
+    const h = host(); await h.controller.lifecycle(h.ctx, "start"); offer(h, "initial")();
+    const gate = Promise.withResolvers<void>(); h.pauseList(stage, gate.promise);
+    const old = h.controller.show(h.ctx, { title: "Old", html: "old" });
+    const settled = Promise.allSettled([old]);
+    await h.listing;
+    const respond = offer(h, "renewed");
+    if (denied) respond("no");
+    gate.resolve(); await settled;
+    await expect(old).rejects.toThrow();
+    expect(h.openCount).toBe(0);
+    expect(h.tabs).toEqual([]);
+    expect(h.confirms).toBe(0);
+    expect(h.widgets.size).toBe(0);
+  }
+});
+
 test("late presentation cannot invalidate renewal", async () => {
   for (const abortOld of [false, true]) {
     const h = host(); await h.controller.lifecycle(h.ctx, "start"); offer(h, "initial")();
@@ -223,6 +241,8 @@ export function host(options: { remote?: boolean; local?: boolean; ui?: boolean;
   let creates = 0;
   let pause: Promise<void> | undefined;
   const creating = Promise.withResolvers<void>();
+  const listing = Promise.withResolvers<void>();
+  let listPause: { stage: "terminal" | "browser"; promise: Promise<void> } | undefined;
   const failing = Promise.withResolvers<void>();
   let failurePause: Promise<void> | undefined;
   const tabs: { browserPageId: string; worktreeId: string; url: string }[] = [];
@@ -231,6 +251,10 @@ export function host(options: { remote?: boolean; local?: boolean; ui?: boolean;
   const calls: string[][] = [];
   const run: Run = async (_file, args) => {
     calls.push(args);
+    if (listPause && args[0] === listPause.stage && args.includes("list")) {
+      listing.resolve();
+      await listPause.promise;
+    }
     if (options.cliFails) {
       failing.resolve();
       await failurePause;
@@ -270,6 +294,8 @@ export function host(options: { remote?: boolean; local?: boolean; ui?: boolean;
     setBranch(value: SessionEntry[]) { branch = value; },
     setSession(value: string) { id = value; },
     pauseCreate(value: Promise<void>) { pause = value; },
+    listing: listing.promise,
+    pauseList(stage: "terminal" | "browser", promise: Promise<void>) { listPause = { stage, promise }; },
     failing: failing.promise,
     failCLI(pause?: Promise<void>) { options.cliFails = true; failurePause = pause; },
     onCleanup(cleanup: () => Promise<unknown>) { cleanups.push(cleanup); },

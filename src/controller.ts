@@ -392,6 +392,7 @@ export function createController(getMode: (ctx: ExtensionContext) => SessionMode
         state.consent.revoke();
         state.consent = new Consent();
         state.previewClosed = false;
+        state.placement.forget("brainstorming");
         state.cancelWaiting("brainstorming");
         state.screens.clear(); state.last = undefined;
         ctx.ui.setWidget("visual-companion-brainstorming", undefined);
