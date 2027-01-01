@@ -23,9 +23,14 @@ function consentHtml(input: Record<string, unknown>): string | undefined {
   return input.html;
 }
 
+function consentForm(event: ToolCallEvent, builtin: boolean): Form | undefined {
+  if (!builtin || event.toolName !== "ask" || !event.toolCallId) return;
+  const html = consentHtml(event.input);
+  return Object.values(CONSENT_FORMS).find(form => html === form.html);
+}
+
 export function isConsentOffer(event: ToolCallEvent, builtin: boolean): boolean {
-  return builtin && event.toolName === "ask" && Boolean(event.toolCallId) &&
-    Object.values(CONSENT_FORMS).some(form => consentHtml(event.input) === form.html);
+  return Boolean(consentForm(event, builtin));
 }
 
 export class Consent {
@@ -35,8 +40,9 @@ export class Consent {
   private readonly abort = new AbortController();
 
   observeCall(event: ToolCallEvent, builtin: boolean): void {
-    if (this.status !== "unknown" || this.abort.signal.aborted || !isConsentOffer(event, builtin)) return;
-    const form = Object.values(CONSENT_FORMS).find(form => consentHtml(event.input) === form.html)!;
+    if (this.status !== "unknown" || this.abort.signal.aborted) return;
+    const form = consentForm(event, builtin);
+    if (!form) return;
     if (this.offer || this.pending) { this.status = "denied"; this.offer = undefined; return; }
     this.offer = { id: event.toolCallId, parent: event.parentToolCallId, form };
   }
