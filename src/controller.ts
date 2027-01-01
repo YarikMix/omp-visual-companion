@@ -325,10 +325,10 @@ export function createController(getMode: (ctx: ExtensionContext) => SessionMode
       const state = owner(ctx);
       const generation = state.generation;
       const value = decode(input);
-      let consent = state.consent;
-      const healthy = await state.session?.healthy();
-      // Истечение listener начинает новый контекст, как и до проверки согласия
-      if (healthy === false) consent = state.consent;
+      const health = state.session?.healthy();
+      // Синхронное истечение listener сбрасывает согласие, ожидание проверки не принимает новое
+      const consent = state.consent;
+      await health;
       check(state, generation, ctx, signal, consent);
       if (state.previewClosed || !await consent.authorize(ctx, () => valid(state, generation, ctx, signal) && state.consent === consent, signal)) throw new Error("Visual consent required");
       return serialize(state, generation, ctx, async () => {

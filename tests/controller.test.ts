@@ -99,6 +99,47 @@ test("delayed list cannot open after a new unanswered or denied offer", async ()
   }
 });
 
+test("delayed health cannot let an old show adopt renewed consent", async () => {
+  for (const fails of [false, true]) {
+    const h = host(); await h.controller.lifecycle(h.ctx, "start"); offer(h, "initial")();
+    await h.controller.show(h.ctx, { title: "Initial", html: "initial" });
+    h.tabs.splice(0);
+    const probing = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    const nativeFetch = globalThis.fetch;
+    let delayed = false;
+    const fetchSpy = spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
+      if (!delayed && url.pathname === "/health") {
+        delayed = true;
+        probing.resolve();
+        await gate.promise;
+        if (fails) throw new Error("Delayed health failure");
+      }
+      return nativeFetch(input, init);
+    });
+    let settled: Promise<PromiseSettledResult<unknown>[]> | undefined;
+    try {
+      const old = h.controller.show(h.ctx, { title: "Old", html: "old" });
+      settled = Promise.allSettled([old]);
+      await probing.promise;
+      offer(h, "renewed")();
+      gate.resolve(); await settled;
+      await expect(old).rejects.toThrow();
+      expect(h.openCount).toBe(1); expect(h.confirms).toBe(0);
+      expect(h.tabs).toEqual([]);
+      const next = await h.controller.show(h.ctx, { title: "New", html: "new" });
+      expect(h.openCount).toBe(2); expect(h.confirms).toBe(0);
+      const current = await snapshot(await authenticate(h.launch("brainstorming")));
+      expect(activeScreen(current)?.id).toBe(next.screenId);
+      expect(activeScreen(current)?.title).toBe("New");
+    } finally {
+      gate.resolve(); await settled;
+      fetchSpy.mockRestore();
+    }
+  }
+});
+
 test("late presentation cannot invalidate renewal", async () => {
   for (const abortOld of [false, true]) {
     const h = host(); await h.controller.lifecycle(h.ctx, "start"); offer(h, "initial")();
