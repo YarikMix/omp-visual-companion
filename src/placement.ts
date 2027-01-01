@@ -126,15 +126,15 @@ export function createPlacement(env: Environment, run: Run = createRunner(env), 
       state.base = base;
       state.launch = value;
       const created = await command(["browser", "tab", "create", "--url", value, "--worktree", `id:${worktree}`, "--split", "right", "--json"]);
-      if (!current()) return "closed";
-      if (typeof created.browserPageId !== "string" || !created.browserPageId || previousIds.has(created.browserPageId)) return "link";
+      // Уже отправленное создание сохраняет квитанцию даже после смены согласия
+      if (typeof created.browserPageId !== "string" || !created.browserPageId || previousIds.has(created.browserPageId)) return current() ? "link" : "closed";
       state.pageId = created.browserPageId;
       tabs = await pages();
-      if (!current()) return "closed";
       const page = tabs.find(page => page.browserPageId === state.pageId);
-      if (!page || page.worktreeId !== worktree || (page.url !== base && page.url !== state.launch)) return "link";
+      if (!page || page.worktreeId !== worktree || (page.url !== base && page.url !== state.launch)) return current() ? "link" : "closed";
       if (page.url === base) state.launch = undefined;
       state.verified = true;
+      if (!current()) return "closed";
       state.suppressed = false;
       return options.ready?.(channel) ? "opened" : "loading";
     } catch {

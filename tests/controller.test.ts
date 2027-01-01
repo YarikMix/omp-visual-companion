@@ -6,6 +6,160 @@ import type { SessionMode } from "../src/extension";
 import type { Run } from "../src/orca";
 import type { ViewFrame } from "../src/wire";
 import { startSession } from "../src/session";
+import { CONSENT_FORMS } from "../src/consent";
+
+function offer(h: ReturnType<typeof host>, id: string) {
+  const event = { type: "tool_call" as const, toolName: "ask", toolCallId: id, input: { html: CONSENT_FORMS.en.html } };
+  h.controller.askCall(h.ctx, event, true);
+  return (outcome = "yes") => h.controller.askResult(h.ctx, {
+    ...event, type: "tool_result", content: [], isError: outcome === "cancel",
+    parentToolCallId: outcome === "parent" ? "forged" : undefined,
+    details: { timedOut: outcome === "timeout", answers: [{ name: "visual_companion", question: CONSENT_FORMS.en.question, answer: outcome === "no" ? CONSENT_FORMS.en.no : CONSENT_FORMS.en.yes }] },
+  }, true);
+}
+
+const reopenInputs = [
+  { title: "Same", html: "same" },
+  { title: "Same", variants: [{ id: "a", title: "A", html: "a" }, { id: "b", title: "B", html: "b" }] },
+];
+
+test("manual close accepts a fresh ask before or after detection", async () => {
+  for (const input of reopenInputs) for (const detect of [false, true]) {
+    const h = host(); await h.controller.lifecycle(h.ctx, "start");
+    offer(h, "initial")();
+    const first = await h.controller.show(h.ctx, input);
+    h.tabs.splice(0);
+    if (detect) await expect(h.controller.show(h.ctx, input)).rejects.toThrow();
+    const approve = offer(h, "renewed");
+    await expect(h.controller.show(h.ctx, input)).rejects.toThrow();
+    approve();
+    expect(h.openCount).toBe(1);
+    const next = await h.controller.show(h.ctx, input);
+    expect(h.openCount).toBe(2); expect(h.confirms).toBe(0);
+    expect(next.screenId).not.toBe(first.screenId);
+    await expect(h.controller.events(h.ctx, first.screenId)).rejects.toThrow();
+    expect(await h.controller.events(h.ctx, next.screenId)).toBeNull();
+  }
+});
+
+test("live panel updates and new discussions reuse the tab", async () => {
+  for (const input of reopenInputs) {
+    const h = host(); await h.controller.lifecycle(h.ctx, "start"); offer(h, "initial")();
+    const first = await h.controller.show(h.ctx, input);
+    const viewer = await client(await authenticate(h.launch("brainstorming")));
+    const frame = await viewer.next(); await viewer.ready(frame);
+    const choice = "variants" in input ? "b" : "selected";
+    viewer.ws.send(JSON.stringify({ type: "selection", epoch: frame.epoch, sequence: frame.sequence, screenId: first.screenId, selectedChoices: [choice] }));
+    await viewer.next();
+    expect(await h.controller.events(h.ctx, first.screenId)).toEqual({ screenId: first.screenId, selectedChoices: [choice] });
+    const update = await h.controller.show(h.ctx, input);
+    expect(update.screenId).toBe(first.screenId);
+    offer(h, "renewed")();
+    const renewed = await h.controller.show(h.ctx, input);
+    expect(renewed.screenId).not.toBe(first.screenId);
+    expect(await h.controller.events(h.ctx, renewed.screenId)).toBeNull();
+    await expect(h.controller.events(h.ctx, first.screenId)).rejects.toThrow();
+    expect(h.openCount).toBe(1);
+    h.tabs.splice(0);
+    await expect(h.controller.show(h.ctx, input)).rejects.toThrow();
+    await expect(h.controller.show(h.ctx, input)).rejects.toThrow();
+    expect(h.openCount).toBe(1); expect(h.confirms).toBe(0);
+  }
+});
+
+test("renewal cannot override refusal or replay an old result", async () => {
+  for (const outcome of ["no", "cancel", "timeout", "parent"]) {
+    const h = host(); await h.controller.lifecycle(h.ctx, "start");
+    const replay = offer(h, "initial"); replay();
+    await h.controller.show(h.ctx, reopenInputs[0]!);
+    offer(h, "refused")(outcome);
+    replay();
+    await expect(h.controller.show(h.ctx, reopenInputs[0]!)).rejects.toThrow();
+    await h.controller.close(h.ctx); offer(h, "too-late")();
+    await expect(h.controller.show(h.ctx, reopenInputs[0]!)).rejects.toThrow();
+    expect(h.openCount).toBe(1); expect(h.confirms).toBe(0);
+  }
+});
+
+test("delayed list cannot open after a new unanswered or denied offer", async () => {
+  for (const stage of ["terminal", "browser"] as const) for (const denied of [false, true]) {
+    const h = host(); await h.controller.lifecycle(h.ctx, "start"); offer(h, "initial")();
+    const gate = Promise.withResolvers<void>(); h.pauseList(stage, gate.promise);
+    const old = h.controller.show(h.ctx, { title: "Old", html: "old" });
+    const settled = Promise.allSettled([old]);
+    await h.listing;
+    const respond = offer(h, "renewed");
+    if (denied) respond("no");
+    gate.resolve(); await settled;
+    await expect(old).rejects.toThrow();
+    expect(h.openCount).toBe(0);
+    expect(h.tabs).toEqual([]);
+    expect(h.confirms).toBe(0);
+    expect(h.widgets.size).toBe(0);
+  }
+});
+
+test("delayed health cannot let an old show adopt renewed consent", async () => {
+  for (const fails of [false, true]) {
+    const h = host(); await h.controller.lifecycle(h.ctx, "start"); offer(h, "initial")();
+    await h.controller.show(h.ctx, { title: "Initial", html: "initial" });
+    h.tabs.splice(0);
+    const probing = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    const nativeFetch = globalThis.fetch;
+    let delayed = false;
+    const fetchSpy = spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
+      if (!delayed && url.pathname === "/health") {
+        delayed = true;
+        probing.resolve();
+        await gate.promise;
+        if (fails) throw new Error("Delayed health failure");
+      }
+      return nativeFetch(input, init);
+    });
+    let settled: Promise<PromiseSettledResult<unknown>[]> | undefined;
+    try {
+      const old = h.controller.show(h.ctx, { title: "Old", html: "old" });
+      settled = Promise.allSettled([old]);
+      await probing.promise;
+      offer(h, "renewed")();
+      gate.resolve(); await settled;
+      await expect(old).rejects.toThrow();
+      expect(h.openCount).toBe(1); expect(h.confirms).toBe(0);
+      expect(h.tabs).toEqual([]);
+      const next = await h.controller.show(h.ctx, { title: "New", html: "new" });
+      expect(h.openCount).toBe(2); expect(h.confirms).toBe(0);
+      const current = await snapshot(await authenticate(h.launch("brainstorming")));
+      expect(activeScreen(current)?.id).toBe(next.screenId);
+      expect(activeScreen(current)?.title).toBe("New");
+    } finally {
+      gate.resolve(); await settled;
+      fetchSpy.mockRestore();
+    }
+  }
+});
+
+test("late presentation cannot invalidate renewal", async () => {
+  for (const abortOld of [false, true]) {
+    const h = host(); await h.controller.lifecycle(h.ctx, "start"); offer(h, "initial")();
+    const gate = Promise.withResolvers<void>(); h.pauseCreate(gate.promise);
+    const cancel = new AbortController();
+    const old = h.controller.show(h.ctx, { title: "Old", html: "old" }, cancel.signal); await h.creating;
+    const queued = h.controller.show(h.ctx, { title: "Queued", html: "queued" });
+    const settled = Promise.allSettled([old, queued]);
+    offer(h, "renewed")();
+    if (abortOld) cancel.abort();
+    const next = h.controller.show(h.ctx, { title: "New", html: "new" });
+    gate.resolve(); await Promise.all([settled, next]);
+    await expect(old).rejects.toThrow();
+    await expect(queued).rejects.toThrow();
+    const current = await next;
+    expect(activeScreen(await snapshot(await authenticate(h.launch("brainstorming"))))?.id).toBe(current.screenId);
+    expect(await h.controller.events(h.ctx, current.screenId)).toBeNull();
+    expect(h.openCount).toBe(1); expect(h.confirms).toBe(0);
+  }
+});
 
 export function diagramItems(frame: ViewFrame) {
   if (frame.view.channel !== "diagrams") throw new Error("Expected diagrams channel");
@@ -128,6 +282,8 @@ export function host(options: { remote?: boolean; local?: boolean; ui?: boolean;
   let creates = 0;
   let pause: Promise<void> | undefined;
   const creating = Promise.withResolvers<void>();
+  const listing = Promise.withResolvers<void>();
+  let listPause: { stage: "terminal" | "browser"; promise: Promise<void> } | undefined;
   const failing = Promise.withResolvers<void>();
   let failurePause: Promise<void> | undefined;
   const tabs: { browserPageId: string; worktreeId: string; url: string }[] = [];
@@ -136,6 +292,10 @@ export function host(options: { remote?: boolean; local?: boolean; ui?: boolean;
   const calls: string[][] = [];
   const run: Run = async (_file, args) => {
     calls.push(args);
+    if (listPause && args[0] === listPause.stage && args.includes("list")) {
+      listing.resolve();
+      await listPause.promise;
+    }
     if (options.cliFails) {
       failing.resolve();
       await failurePause;
@@ -175,6 +335,8 @@ export function host(options: { remote?: boolean; local?: boolean; ui?: boolean;
     setBranch(value: SessionEntry[]) { branch = value; },
     setSession(value: string) { id = value; },
     pauseCreate(value: Promise<void>) { pause = value; },
+    listing: listing.promise,
+    pauseList(stage: "terminal" | "browser", promise: Promise<void>) { listPause = { stage, promise }; },
     failing: failing.promise,
     failCLI(pause?: Promise<void>) { options.cliFails = true; failurePause = pause; },
     onCleanup(cleanup: () => Promise<unknown>) { cleanups.push(cleanup); },

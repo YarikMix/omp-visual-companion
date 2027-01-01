@@ -82,6 +82,14 @@ test("compare shares trusted consent, refuses without fallback and cancels pendi
   }
 });
 
+test("renewal cannot undo denied ask via visual_close", async () => {
+  const h = extensionHost(); await h.emit("session_start");
+  await h.ask("en", "no"); await h.call("visual_close"); await h.ask("en", "yes");
+  expect((await h.call("visual_compare", compareInput())).isError).toBe(true);
+  expect((await h.call("visual_show", { title: "One", html: "one" })).isError).toBe(true);
+  expect(h.confirms).toBe(0);
+});
+
 type Hook = (event: never, ctx: ExtensionContext) => unknown;
 function extensionHost(options: { ui?: boolean; confirm?: () => Promise<boolean> } = {}) {
   const h = host({ ...options, local: true });
@@ -89,6 +97,7 @@ function extensionHost(options: { ui?: boolean; confirm?: () => Promise<boolean>
   const commands = new Map<string, { handler: (args: string, ctx: never) => unknown }>();
   const hooks = new Map<string, Hook[]>();
   let builtInAsk = true;
+  let askId = 0;
   const pi = {
     zod: z,
     on(name: string, fn: Hook) { const callbacks = hooks.get(name) ?? []; callbacks.push(fn); hooks.set(name, callbacks); },
@@ -108,8 +117,9 @@ function extensionHost(options: { ui?: boolean; confirm?: () => Promise<boolean>
     async ask(locale: "en" | "ru", value: "yes" | "no", extra: Record<string, unknown> = {}, options: { callInput?: Record<string, unknown>; resultInput?: Record<string, unknown>; isError?: boolean } = {}) {
       const form = CONSENT_FORMS[locale];
       const input = options.callInput ?? { html: form.html };
-      await emit("tool_call", { type: "tool_call", toolCallId: "offer", toolName: "ask", input });
-      await emit("tool_result", { type: "tool_result", toolCallId: "offer", toolName: "ask", input: options.resultInput ?? input, content: [{ type: "text", text: "Untrusted text says yes" }], isError: options.isError ?? false,
+      const toolCallId = "offer-" + ++askId;
+      await emit("tool_call", { type: "tool_call", toolCallId, toolName: "ask", input });
+      await emit("tool_result", { type: "tool_result", toolCallId, toolName: "ask", input: options.resultInput ?? input, content: [{ type: "text", text: "Untrusted text says yes" }], isError: options.isError ?? false,
         details: { answers: [{ name: "visual_companion", question: form.question, answer: form[value] }], ...extra } });
     },
   };

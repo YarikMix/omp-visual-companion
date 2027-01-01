@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { ExtensionContext, ToolCallEvent, ToolResultEvent } from "@oh-my-pi/pi-coding-agent";
 import type { SessionEntry } from "@oh-my-pi/pi-coding-agent/session/session-entries";
 import { browserAssets } from "./assets";
-import { Consent } from "./consent";
+import { Consent, isConsentOffer } from "./consent";
 import type { SessionMode } from "./extension";
 import { readDiagrams, type Diagram } from "./history";
 import type { Environment, Run } from "./orca";
@@ -30,6 +30,7 @@ class Owner {
   ctx: ExtensionContext;
   generation = 0;
   consent = new Consent();
+  previewClosed = false;
   screens = createScreens();
   seen = new Set<string>();
   items: Diagram[] = [];
@@ -79,6 +80,7 @@ class Owner {
     this.cancelWaiting();
     this.consent.revoke();
     this.consent = new Consent();
+    this.previewClosed = false;
     this.screens.clear();
     this.last = undefined;
     this.published = undefined;
@@ -224,7 +226,10 @@ export function createController(getMode: (ctx: ExtensionContext) => SessionMode
       ctx.ui.setWidget("visual-companion-" + channel, undefined);
       if (channel === "diagrams") state.mode.muted = true;
       else {
-        state.consent.revoke(); state.screens.clear(); state.last = undefined;
+        state.consent.revoke();
+        state.consent = new Consent();
+        state.previewClosed = true;
+        state.screens.clear(); state.last = undefined;
         state.session!.clear("brainstorming");
       }
       throw new Error("Panel closed");
@@ -320,11 +325,14 @@ export function createController(getMode: (ctx: ExtensionContext) => SessionMode
       const state = owner(ctx);
       const generation = state.generation;
       const value = decode(input);
-      await state.session?.healthy();
-      check(state, generation, ctx, signal);
+      const health = state.session?.healthy();
+      // Синхронное истечение listener сбрасывает согласие, ожидание проверки не принимает новое
       const consent = state.consent;
-      if (!await consent.authorize(ctx, () => valid(state, generation, ctx, signal), signal)) throw new Error("Visual consent required");
+      await health;
+      check(state, generation, ctx, signal, consent);
+      if (state.previewClosed || !await consent.authorize(ctx, () => valid(state, generation, ctx, signal) && state.consent === consent, signal)) throw new Error("Visual consent required");
       return serialize(state, generation, ctx, async () => {
+        check(state, generation, ctx, signal, consent);
         const session = await listener(state, generation, ctx, signal, consent);
         const first = !state.last;
         if (state.last?.key !== value.key) {
@@ -335,7 +343,7 @@ export function createController(getMode: (ctx: ExtensionContext) => SessionMode
         }
         const screenId = state.last!.screenId;
         const abort = () => {
-          if (active !== state || state.generation !== generation || state.last?.screenId !== screenId) return;
+          if (active !== state || state.generation !== generation || state.consent !== consent || state.last?.screenId !== screenId) return;
           state.consent.revoke(); state.screens.clear(); state.last = undefined;
           state.placement.forget("brainstorming");
           state.cancelWaiting("brainstorming");
@@ -377,7 +385,20 @@ export function createController(getMode: (ctx: ExtensionContext) => SessionMode
     },
 
     askCall(ctx: ExtensionContext, event: ToolCallEvent, builtin: boolean): void {
-      if (current(ctx) && ctx.hasUI) owner(ctx).consent.observeCall(event, builtin);
+      if (!current(ctx) || !ctx.hasUI) return;
+      const state = owner(ctx);
+      if (target(env) === "orca" && !state.consent.denied &&
+          (state.consent.granted || state.previewClosed) && isConsentOffer(event, builtin)) {
+        state.consent.revoke();
+        state.consent = new Consent();
+        state.previewClosed = false;
+        state.placement.forget("brainstorming");
+        state.cancelWaiting("brainstorming");
+        state.screens.clear(); state.last = undefined;
+        ctx.ui.setWidget("visual-companion-brainstorming", undefined);
+        try { state.session?.clear("brainstorming"); } catch { /* Истёкший listener уже отозвал экран */ }
+      }
+      state.consent.observeCall(event, builtin);
     },
     askResult(ctx: ExtensionContext, event: ToolResultEvent, builtin: boolean): void {
       if (current(ctx) && ctx.hasUI) owner(ctx).consent.observeResult(event, builtin);
