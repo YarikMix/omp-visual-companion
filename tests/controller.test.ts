@@ -6,6 +6,101 @@ import type { SessionMode } from "../src/extension";
 import type { Run } from "../src/orca";
 import type { ViewFrame } from "../src/wire";
 import { startSession } from "../src/session";
+import { CONSENT_FORMS } from "../src/consent";
+
+function offer(h: ReturnType<typeof host>, id: string) {
+  const event = { type: "tool_call" as const, toolName: "ask", toolCallId: id, input: { html: CONSENT_FORMS.en.html } };
+  h.controller.askCall(h.ctx, event, true);
+  return (outcome = "yes") => h.controller.askResult(h.ctx, {
+    ...event, type: "tool_result", content: [], isError: outcome === "cancel",
+    parentToolCallId: outcome === "parent" ? "forged" : undefined,
+    details: { timedOut: outcome === "timeout", answers: [{ name: "visual_companion", question: CONSENT_FORMS.en.question, answer: outcome === "no" ? CONSENT_FORMS.en.no : CONSENT_FORMS.en.yes }] },
+  }, true);
+}
+
+const reopenInputs = [
+  { title: "Same", html: "same" },
+  { title: "Same", variants: [{ id: "a", title: "A", html: "a" }, { id: "b", title: "B", html: "b" }] },
+];
+
+test("manual close accepts a fresh ask before or after detection", async () => {
+  for (const input of reopenInputs) for (const detect of [false, true]) {
+    const h = host(); await h.controller.lifecycle(h.ctx, "start");
+    offer(h, "initial")();
+    const first = await h.controller.show(h.ctx, input);
+    h.tabs.splice(0);
+    if (detect) await expect(h.controller.show(h.ctx, input)).rejects.toThrow();
+    const approve = offer(h, "renewed");
+    await expect(h.controller.show(h.ctx, input)).rejects.toThrow();
+    approve();
+    expect(h.openCount).toBe(1);
+    const next = await h.controller.show(h.ctx, input);
+    expect(h.openCount).toBe(2); expect(h.confirms).toBe(0);
+    expect(next.screenId).not.toBe(first.screenId);
+    await expect(h.controller.events(h.ctx, first.screenId)).rejects.toThrow();
+    expect(await h.controller.events(h.ctx, next.screenId)).toBeNull();
+  }
+});
+
+test("live panel updates and new discussions reuse the tab", async () => {
+  for (const input of reopenInputs) {
+    const h = host(); await h.controller.lifecycle(h.ctx, "start"); offer(h, "initial")();
+    const first = await h.controller.show(h.ctx, input);
+    const viewer = await client(await authenticate(h.launch("brainstorming")));
+    const frame = await viewer.next(); await viewer.ready(frame);
+    const choice = "variants" in input ? "b" : "selected";
+    viewer.ws.send(JSON.stringify({ type: "selection", epoch: frame.epoch, sequence: frame.sequence, screenId: first.screenId, selectedChoices: [choice] }));
+    await viewer.next();
+    expect(await h.controller.events(h.ctx, first.screenId)).toEqual({ screenId: first.screenId, selectedChoices: [choice] });
+    const update = await h.controller.show(h.ctx, input);
+    expect(update.screenId).toBe(first.screenId);
+    offer(h, "renewed")();
+    const renewed = await h.controller.show(h.ctx, input);
+    expect(renewed.screenId).not.toBe(first.screenId);
+    expect(await h.controller.events(h.ctx, renewed.screenId)).toBeNull();
+    await expect(h.controller.events(h.ctx, first.screenId)).rejects.toThrow();
+    expect(h.openCount).toBe(1);
+    h.tabs.splice(0);
+    await expect(h.controller.show(h.ctx, input)).rejects.toThrow();
+    await expect(h.controller.show(h.ctx, input)).rejects.toThrow();
+    expect(h.openCount).toBe(1); expect(h.confirms).toBe(0);
+  }
+});
+
+test("renewal cannot override refusal or replay an old result", async () => {
+  for (const outcome of ["no", "cancel", "timeout", "parent"]) {
+    const h = host(); await h.controller.lifecycle(h.ctx, "start");
+    const replay = offer(h, "initial"); replay();
+    await h.controller.show(h.ctx, reopenInputs[0]!);
+    offer(h, "refused")(outcome);
+    replay();
+    await expect(h.controller.show(h.ctx, reopenInputs[0]!)).rejects.toThrow();
+    await h.controller.close(h.ctx); offer(h, "too-late")();
+    await expect(h.controller.show(h.ctx, reopenInputs[0]!)).rejects.toThrow();
+    expect(h.openCount).toBe(1); expect(h.confirms).toBe(0);
+  }
+});
+
+test("late presentation cannot invalidate renewal", async () => {
+  for (const abortOld of [false, true]) {
+    const h = host(); await h.controller.lifecycle(h.ctx, "start"); offer(h, "initial")();
+    const gate = Promise.withResolvers<void>(); h.pauseCreate(gate.promise);
+    const cancel = new AbortController();
+    const old = h.controller.show(h.ctx, { title: "Old", html: "old" }, cancel.signal); await h.creating;
+    const queued = h.controller.show(h.ctx, { title: "Queued", html: "queued" });
+    const settled = Promise.allSettled([old, queued]);
+    offer(h, "renewed")();
+    if (abortOld) cancel.abort();
+    const next = h.controller.show(h.ctx, { title: "New", html: "new" });
+    gate.resolve(); await Promise.all([settled, next]);
+    await expect(old).rejects.toThrow();
+    await expect(queued).rejects.toThrow();
+    const current = await next;
+    expect(activeScreen(await snapshot(await authenticate(h.launch("brainstorming"))))?.id).toBe(current.screenId);
+    expect(await h.controller.events(h.ctx, current.screenId)).toBeNull();
+    expect(h.openCount).toBe(1); expect(h.confirms).toBe(0);
+  }
+});
 
 export function diagramItems(frame: ViewFrame) {
   if (frame.view.channel !== "diagrams") throw new Error("Expected diagrams channel");

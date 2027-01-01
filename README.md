@@ -67,6 +67,11 @@ Never pack alternatives, comparison controls or variant-selection buttons into o
 Use the host's built-in `ask` for discussion and explicit decisions; a visual selection is only feedback
 The first HTML preview requires a trusted user confirmation in OMP, even without another plugin
 Declining keeps the conversation in chat and does not repeatedly prompt
+In Orca, closing the preview panel ends that discussion's display without declining future previews
+Updates cannot reopen a closed panel or prompt automatically
+A fresh trusted built-in `ask` confirmation starts a new discussion; its first `visual_show` or `visual_compare` reopens the panel without another question
+The same confirmation while the panel is open reuses its tab with a fresh screen and no previous selection
+Declining or cancelling a confirmation still blocks previews in that context, including after `visual_close` or another offer
 Auto diagram mode is not permission to show HTML
 Selections are feedback, never approval to implement or execute commands
 

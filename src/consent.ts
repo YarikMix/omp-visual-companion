@@ -23,6 +23,11 @@ function consentHtml(input: Record<string, unknown>): string | undefined {
   return input.html;
 }
 
+export function isConsentOffer(event: ToolCallEvent, builtin: boolean): boolean {
+  return builtin && event.toolName === "ask" && Boolean(event.toolCallId) &&
+    Object.values(CONSENT_FORMS).some(form => consentHtml(event.input) === form.html);
+}
+
 export class Consent {
   private status: "unknown" | "granted" | "denied" = "unknown";
   private offer?: { id: string; parent?: string; form: Form };
@@ -30,10 +35,8 @@ export class Consent {
   private readonly abort = new AbortController();
 
   observeCall(event: ToolCallEvent, builtin: boolean): void {
-    if (!builtin || this.status !== "unknown" || this.abort.signal.aborted || event.toolName !== "ask") return;
-    const html = consentHtml(event.input);
-    const form = Object.values(CONSENT_FORMS).find(form => html === form.html);
-    if (!form || !event.toolCallId) return;
+    if (this.status !== "unknown" || this.abort.signal.aborted || !isConsentOffer(event, builtin)) return;
+    const form = Object.values(CONSENT_FORMS).find(form => consentHtml(event.input) === form.html)!;
     if (this.offer || this.pending) { this.status = "denied"; this.offer = undefined; return; }
     this.offer = { id: event.toolCallId, parent: event.parentToolCallId, form };
   }
@@ -80,4 +83,5 @@ export class Consent {
   }
 
   get denied(): boolean { return this.status === "denied"; }
+  get granted(): boolean { return this.status === "granted"; }
 }
